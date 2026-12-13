@@ -38,7 +38,11 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe' -OutFile ffmpeg\qjs.exe
 
           .\ffmpeg\ffmpeg.exe -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe exited $LASTEXITCODE" }
+          .\ffmpeg\ffprobe.exe -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "ffprobe.exe exited $LASTEXITCODE" }
           .\ffmpeg\qjs.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "qjs.exe exited $LASTEXITCODE" }
 
       - name: Build the one-file exe
         run: pyinstaller --clean --noconfirm Downloadipy.spec
@@ -50,15 +54,25 @@ jobs:
           $exe = (Resolve-Path dist\Downloadipy.exe).Path
           'size: {0:N0} MB' -f ((Get-Item $exe).Length / 1MB)
 
+          # Native exit codes are asserted explicitly, never inherited: the
+          # runner ends a pwsh step with whatever $LASTEXITCODE holds, and
+          # the app exits 1 on a bad URL by design.
+          function Assert-ExitCode {
+            param([string]$What, [int]$Actual, [int]$Expected)
+            if ($Actual -ne $Expected) {
+              throw "$What exited $Actual, expected $Expected"
+            }
+          }
+
           # The bundled binaries really are inside the one-file archive. Read
           # the archive itself: pyi-archive_viewer prints names with repr(), so
           # a Windows path comes out as 'bin\\ffmpeg.exe' and a pattern written
           # for a single separator silently never matches.
           $check = @'
           import sys
-
+          
           from PyInstaller.archive.readers import CArchiveReader
-
+          
           names = {str(name).replace("\\", "/") for name in CArchiveReader(sys.argv[1]).toc}
           wanted = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/qjs.exe")
           print("bundled:", sorted(n for n in names if n.startswith("bin/")))
@@ -68,14 +82,18 @@ jobs:
           '@
           $check | Out-File -Encoding utf8 check_archive.py
           python check_archive.py $exe
+          Assert-ExitCode 'check_archive.py' $LASTEXITCODE 0
 
           # the app starts, reaches its own prompt, and rejects a bad URL
           $out = ('not-a-playlist' | & $exe 2>&1 | Out-String)
           $out
+          Assert-ExitCode 'Downloadipy.exe with a bad URL' $LASTEXITCODE 1
           if ($out -notmatch 'Invalid Spotify playlist URL') {
             throw 'exe did not reach URL validation'
           }
 
+          'smoke test passed'
+          exit 0
       - name: Upload the exe as an artifact
         if: always()
         uses: actions/upload-artifact@v7
