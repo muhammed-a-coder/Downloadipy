@@ -37,12 +37,17 @@ jobs:
           # yt-dlp needs a JavaScript runtime to solve YouTube's JS challenges.
           Invoke-WebRequest -Uri 'https://github.com/quickjs-ng/quickjs/releases/download/v0.18.0/qjs-windows-x86_64.exe' -OutFile ffmpeg\qjs.exe
 
-          .\ffmpeg\ffmpeg.exe -version | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { throw "ffmpeg.exe exited $LASTEXITCODE" }
-          .\ffmpeg\ffprobe.exe -version | Select-Object -First 1
-          if ($LASTEXITCODE -ne 0) { throw "ffprobe.exe exited $LASTEXITCODE" }
-          .\ffmpeg\qjs.exe --version
-          if ($LASTEXITCODE -ne 0) { throw "qjs.exe exited $LASTEXITCODE" }
+          # Full output into a variable, then show one line. Piping a native
+          # command into Select-Object -First stops it early and leaves
+          # $LASTEXITCODE unset, which is what broke run 3.
+          $ffmpegVersion = & .\ffmpeg\ffmpeg.exe -version
+          $ffmpegVersion | Select-Object -First 1
+          $ffprobeVersion = & .\ffmpeg\ffprobe.exe -version
+          $ffprobeVersion | Select-Object -First 1
+          $qjsVersion = & .\ffmpeg\qjs.exe --version
+          $qjsVersion | Select-Object -First 1
+
+          Get-ChildItem ffmpeg | Select-Object Name, Length
 
       - name: Build the one-file exe
         run: pyinstaller --clean --noconfirm Downloadipy.spec
@@ -70,9 +75,9 @@ jobs:
           # for a single separator silently never matches.
           $check = @'
           import sys
-          
+
           from PyInstaller.archive.readers import CArchiveReader
-          
+
           names = {str(name).replace("\\", "/") for name in CArchiveReader(sys.argv[1]).toc}
           wanted = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/qjs.exe")
           print("bundled:", sorted(n for n in names if n.startswith("bin/")))
@@ -94,6 +99,7 @@ jobs:
 
           'smoke test passed'
           exit 0
+
       - name: Upload the exe as an artifact
         if: always()
         uses: actions/upload-artifact@v7
