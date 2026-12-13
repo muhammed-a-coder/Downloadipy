@@ -1,0 +1,8 @@
+# Build output
+build/
+dist/
+ffmpeg/
+ffmpeg-zip/
+ffmpeg.zip
+__pycache__/
+*.pyc

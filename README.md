@@ -31,8 +31,17 @@ Run it:
 
 ```bash
 python downloadipy.py
-python downloadipy.py "https://open.spotify.com/playlist/2qz7QEbqJhM80Uh6JP9hqD"
+python downloadipy.py "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"   # an example public playlist
 ```
+
+### Windows: no Python, no FFmpeg
+
+Grab `Downloadipy.exe` from the
+[latest release](https://github.com/muhammed-a-coder/Downloadipy/releases/latest)
+and double-click it. A console window opens and asks for the playlist URL and
+the folder, exactly like running the script. FFmpeg and the JavaScript runtime
+`yt-dlp` needs are packed inside the exe, so there is nothing else to install
+and no folder to keep next to it.
 
 ---
 

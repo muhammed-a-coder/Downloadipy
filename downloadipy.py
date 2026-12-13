@@ -30,8 +30,23 @@ from mutagen.easyid3 import EasyID3
 from mutagen.id3 import APIC, ID3NoHeaderError, SYLT, USLT
 from mutagen.mp3 import MP3
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# Where the app lives. A one-file build unpacks itself into a temporary folder
+# that is deleted on exit, so a frozen exe falls back to its own folder instead.
+if getattr(sys, "frozen", False):
+    SCRIPT_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_FOLDER = SCRIPT_DIR
+
+
+def bundled_bin_dir():
+    """Folder holding the binaries packed into a one-file exe, else None."""
+    if not getattr(sys, "frozen", False):
+        return None
+    base = getattr(sys, "_MEIPASS", None) or os.path.dirname(sys.executable)
+    path = os.path.join(base, "bin")
+    return path if os.path.isdir(path) else None
+
 
 HEADERS = {
     "User-Agent": (
@@ -396,6 +411,14 @@ def download_track(artist, title, dest, uri=""):
         "retry_sleep": lambda n: min(n * 3, 30),
     }
 
+    bundled = bundled_bin_dir()
+    if bundled:
+        # One-file exe: use the FFmpeg and JS runtime shipped inside the exe.
+        opts["ffmpeg_location"] = bundled
+        qjs = os.path.join(bundled, "qjs.exe" if os.name == "nt" else "qjs")
+        if os.path.isfile(qjs):
+            opts["js_runtimes"] = {"quickjs": {"path": qjs}}
+
     temp_files = []
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -585,9 +608,45 @@ def main():
     print(c(f"Files are in: {folder}", GREEN))
 
 
+def console_belongs_to_us():
+    """True when this console window was created for us alone (double click),
+    rather than shared with the shell that launched us."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        pids = (ctypes.c_uint32 * 16)()
+        attached = kernel32.GetConsoleProcessList(pids, len(pids))
+        return attached == 1
+    except Exception:
+        return False
+
+
+def pause_before_exit():
+    """Keep the window open after a double-clicked run so the summary can be
+    read. A terminal run, a piped run or CI never waits."""
+    if not getattr(sys, "frozen", False):
+        return
+    try:
+        if not sys.stdin.isatty():
+            return
+    except (AttributeError, ValueError):
+        return
+    if not console_belongs_to_us():
+        return
+    try:
+        input(c("\nPress Enter to close this window.", DIM))
+    except (EOFError, KeyboardInterrupt):
+        pass
+
+
 if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
         print("\n" + c("Interrupted by user.", YELLOW))
         sys.exit(130)
+    finally:
+        pause_before_exit()

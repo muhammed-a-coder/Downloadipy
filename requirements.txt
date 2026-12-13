@@ -1,0 +1,13 @@
+# Runtime dependencies. Kept loose on purpose: yt-dlp is updated often because
+# YouTube changes, so the newest release is what you want.
+requests
+beautifulsoup4
+mutagen
+
+# [default] pulls yt-dlp's own default extras, which include yt-dlp-ejs - the
+# JavaScript challenge scripts yt-dlp needs for YouTube. A plain "pip install
+# yt-dlp" does not include them.
+yt-dlp[default]
+
+# Only needed to build the .exe (see .github/workflows/build.yml).
+# pyinstaller
