@@ -50,13 +50,24 @@ jobs:
           $exe = (Resolve-Path dist\Downloadipy.exe).Path
           'size: {0:N0} MB' -f ((Get-Item $exe).Length / 1MB)
 
-          # the bundled binaries really are inside the one-file archive
-          $listing = pyi-archive_viewer --list $exe | Out-String
-          foreach ($name in 'ffmpeg.exe', 'ffprobe.exe', 'qjs.exe') {
-            if ($listing -notmatch ('bin[\\/]' + [regex]::Escape($name))) {
-              throw "not bundled: bin/$name"
-            }
-          }
+          # The bundled binaries really are inside the one-file archive. Read
+          # the archive itself: pyi-archive_viewer prints names with repr(), so
+          # a Windows path comes out as 'bin\\ffmpeg.exe' and a pattern written
+          # for a single separator silently never matches.
+          $check = @'
+          import sys
+
+          from PyInstaller.archive.readers import CArchiveReader
+
+          names = {str(name).replace("\\", "/") for name in CArchiveReader(sys.argv[1]).toc}
+          wanted = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/qjs.exe")
+          print("bundled:", sorted(n for n in names if n.startswith("bin/")))
+          missing = [n for n in wanted if n not in names]
+          if missing:
+              sys.exit("not bundled: " + ", ".join(missing))
+          '@
+          $check | Out-File -Encoding utf8 check_archive.py
+          python check_archive.py $exe
 
           # the app starts, reaches its own prompt, and rejects a bad URL
           $out = ('not-a-playlist' | & $exe 2>&1 | Out-String)
