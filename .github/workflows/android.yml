@@ -38,8 +38,16 @@ jobs:
             exit 1
           fi
           echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --version
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          # sdkmanager is not on PATH on this image; it lives under the SDK.
+          sdkmanager="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$sdkmanager" ]; then
+            echo "no sdkmanager under $ANDROID_HOME" >&2
+            exit 1
+          fi
+          echo "using $sdkmanager"
+          "$sdkmanager" --version
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" "platforms;android-34" "build-tools;34.0.0"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
