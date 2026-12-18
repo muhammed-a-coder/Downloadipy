@@ -45,6 +45,34 @@ and no folder to keep next to it.
 
 ---
 
+### On your phone: the web page
+
+The program can serve a small page on your own Wi-Fi, so you can pick tracks on
+a phone and have the files written on the computer.
+
+```bash
+python downloadipy.py --web          # or: Downloadipy.exe --web
+```
+
+It prints two addresses:
+
+```
+  On this computer:  http://127.0.0.1:8000
+  On your phone:     http://192.168.1.23:8000
+```
+
+Open the phone address in the phone's browser (same Wi-Fi), paste a public
+playlist link, tick the tracks you want, press Download. Every row shows its own
+result: Saved, NO MATCH with both lengths, or Failed with the reason. Files are
+written to the folder shown at the top of the page; change it with `--folder`
+and the port with `--port`.
+
+The page is plain HTML served by the program itself: no account, no cloud, and
+nothing is reachable from outside your network. Anyone on the same network can
+open it while it runs, so stop it with Ctrl-C when you are done.
+
+---
+
 ## 🧭 What It Does
 
 1. **Prompts** for the Spotify playlist URL and validates it.

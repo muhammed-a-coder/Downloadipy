@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Downloadipy</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --card: #171a20;
+    --line: #242832;
+    --text: #f2f4f8;
+    --muted: #9aa3b2;
+    --accent: #3ddc84;
+    --warn: #ffcc66;
+    --bad: #ff6b6b;
+  }
+  * { -webkit-tap-highlight-color: rgba(61, 220, 132, .15); }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding-bottom: 150px;
+  }
+  header { padding: 18px 16px 4px; }
+  h1 { margin: 0 0 4px; font-size: 22px; letter-spacing: .2px; }
+  .muted { color: var(--muted); font-size: 14px; margin: 0; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 14px;
+    margin: 12px 16px;
+  }
+  label.field { display: block; font-size: 14px; color: var(--muted); margin-bottom: 8px; }
+  input[type="url"] {
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 16px;
+    padding: 14px;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: #0c0e12;
+    color: var(--text);
+  }
+  .btn {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    padding: 12px 16px;
+    margin-top: 10px;
+    font-size: 16px;
+    font-family: inherit;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    background: #1f242c;
+    color: var(--text);
+  }
+  .btn.primary { background: var(--accent); color: #08130c; border-color: transparent; font-weight: 600; }
+  .btn.small { width: auto; min-height: 44px; margin: 0; padding: 10px 14px; font-size: 14px; }
+  .btn[disabled] { opacity: .45; }
+  .btn:active { transform: translateY(1px); }
+  .btn:focus-visible, input:focus-visible, .track input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+  .seg { display: flex; gap: 8px; }
+  .tracks { list-style: none; margin: 0; padding: 0; }
+  .track { border-top: 1px solid var(--line); }
+  .track:first-child { border-top: 0; }
+  .track label {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    padding: 14px 2px;
+    min-height: 44px;
+  }
+  .track input[type="checkbox"] {
+    width: 24px;
+    height: 24px;
+    margin: 1px 0 0;
+    flex: 0 0 auto;
+    accent-color: var(--accent);
+  }
+  .meta { display: block; min-width: 0; }
+  .t-title { display: block; font-size: 16px; overflow-wrap: anywhere; }
+  .t-sub { display: block; font-size: 14px; color: var(--muted); margin-top: 2px; }
+  .chip {
+    display: inline-block;
+    font-size: 13px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-top: 8px;
+  }
+  .chip.saved { background: rgba(61, 220, 132, .16); color: var(--accent); }
+  .chip.nomatch { background: rgba(255, 204, 102, .16); color: var(--warn); }
+  .chip.failed { background: rgba(255, 107, 107, .16); color: var(--bad); }
+  .chip.working { background: rgba(154, 163, 178, .16); color: var(--muted); }
+  .detail { font-size: 13px; color: var(--muted); margin-top: 6px; overflow-wrap: anywhere; }
+  .error { color: var(--bad); font-size: 14px; margin: 10px 0 0; }
+  .bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+    background: rgba(15, 17, 21, .96);
+    border-top: 1px solid var(--line);
+  }
+  .bar .btn { margin: 0; }
+  .bar .muted { margin-top: 8px; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Downloadipy</h1>
+  <p id="folder" class="muted">Paste a public Spotify playlist link to start.</p>
+</header>
+
+<main>
+  <section class="card">
+    <label class="field" for="url">Public Spotify playlist link</label>
+    <input id="url" type="url" inputmode="url" autocomplete="off" autocapitalize="off"
+           spellcheck="false" placeholder="https://open.spotify.com/playlist/…">
+    <button id="load" class="btn primary" type="button">Load tracks</button>
+    <p id="load-error" class="error" hidden></p>
+  </section>
+
+  <section id="list-card" class="card" hidden>
+    <div class="row-between">
+      <p id="count" class="muted">0 tracks</p>
+      <div class="seg">
+        <button id="all" class="btn small" type="button">Select all</button>
+        <button id="none" class="btn small" type="button">Clear</button>
+      </div>
+    </div>
+    <ul id="tracks" class="tracks"></ul>
+  </section>
+</main>
+
+<div id="bar" class="bar" hidden>
+  <button id="download" class="btn primary" type="button" disabled>Download</button>
+  <p id="progress" class="muted" hidden></p>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var tracks = [];
+  var selected = new Set();
+  var jobId = null;
+  var timer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        return { ok: res.ok, data: data };
+      });
+    });
+  }
+
+  function showError(message) {
+    var box = $("load-error");
+    box.textContent = message;
+    box.hidden = false;
+  }
+
+  function countLabel() {
+    var total = tracks.length;
+    var picked = selected.size;
+    var text = total + (total === 1 ? " track" : " tracks");
+    if (picked) { text += " · " + picked + " selected"; }
+    $("count").textContent = text;
+    var button = $("download");
+    button.textContent = picked ? "Download " + picked + (picked === 1 ? " track" : " tracks") : "Download";
+    button.disabled = picked === 0 || jobId !== null;
+  }
+
+  function rowFor(id) {
+    return document.getElementById("row-" + id);
+  }
+
+  function buildRow(track) {
+    var li = document.createElement("li");
+    li.className = "track";
+    li.id = "row-" + track.id;
+
+    var label = document.createElement("label");
+    var box = document.createElement("input");
+    box.type = "checkbox";
+    box.id = "pick-" + track.id;
+    box.checked = selected.has(track.id);
+    box.addEventListener("change", function () {
+      if (box.checked) { selected.add(track.id); } else { selected.delete(track.id); }
+      countLabel();
+    });
+
+    var meta = document.createElement("span");
+    meta.className = "meta";
+
+    var title = document.createElement("span");
+    title.className = "t-title";
+    title.textContent = track.title;
+
+    var sub = document.createElement("span");
+    sub.className = "t-sub";
+    sub.textContent = track.artist + (track.length ? " · " + track.length : "");
+
+    meta.appendChild(title);
+    meta.appendChild(sub);
+    label.appendChild(box);
+    label.appendChild(meta);
+    li.appendChild(label);
+    return li;
+  }
+
+  function render() {
+    var list = $("tracks");
+    list.textContent = "";
+    tracks.forEach(function (track) { list.appendChild(buildRow(track)); });
+    $("list-card").hidden = tracks.length === 0;
+    $("bar").hidden = tracks.length === 0;
+    countLabel();
+  }
+
+  function setStatus(item) {
+    var row = rowFor(item.id);
+    if (!row) { return; }
+    var meta = row.querySelector(".meta");
+    var chip = meta.querySelector(".chip");
+    var detail = meta.querySelector(".detail");
+
+    if (item.status === "queued") { return; }
+
+    if (!chip) {
+      chip = document.createElement("span");
+      meta.appendChild(chip);
+    }
+    if (!detail) {
+      detail = document.createElement("p");
+      detail.className = "detail";
+      meta.appendChild(detail);
+    }
+
+    var labels = {
+      working: "Working…",
+      saved: "Saved",
+      nomatch: "NO MATCH",
+      failed: "Failed"
+    };
+    chip.className = "chip " + item.status;
+    chip.textContent = labels[item.status] || item.status;
+
+    if (item.status === "saved") {
+      var parts = [];
+      if (item.file) { parts.push(item.file); }
+      if (item.message) { parts.push(item.message); }
+      detail.textContent = parts.join(" · ");
+    } else if (item.message) {
+      detail.textContent = item.message;
+    } else {
+      detail.textContent = "";
+    }
+  }
+
+  function poll() {
+    timer = setTimeout(function () {
+      fetch("/api/job?id=" + encodeURIComponent(jobId))
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (!data.ok) {
+            $("progress").textContent = "Lost track of that download.";
+            jobId = null;
+            countLabel();
+            return;
+          }
+          data.items.forEach(setStatus);
+          var counts = data.counts;
+          var finished = counts.saved + counts.nomatch + counts.failed;
+          if (data.state === "running") {
+            $("progress").textContent =
+              "Downloading " + Math.min(finished + 1, data.items.length) +
+              " of " + data.items.length + (data.percent ? " · " + data.percent : "");
+            poll();
+          } else {
+            $("progress").textContent =
+              "Finished: " + counts.saved + " saved, " + counts.nomatch +
+              " no match, " + counts.failed + " failed";
+            jobId = null;
+            countLabel();
+          }
+        })
+        .catch(function () {
+          $("progress").textContent = "Lost the connection to Downloadipy.";
+          jobId = null;
+          countLabel();
+        });
+    }, 900);
+  }
+
+  function startDownload() {
+    var ids = Array.from(selected);
+    if (!ids.length) { return; }
+    clearTimeout(timer);
+    $("download").disabled = true;
+    $("progress").hidden = false;
+    $("progress").textContent = "Starting…";
+    post("/api/download", { ids: ids }).then(function (result) {
+      if (!result.ok || !result.data.ok) {
+        $("progress").textContent = result.data.error || "Could not start the download.";
+        jobId = null;
+        countLabel();
+        return;
+      }
+      jobId = result.data.job;
+      tracks.forEach(function (track) {
+        var row = rowFor(track.id);
+        if (row && selected.has(track.id)) { setStatus({ id: track.id, status: "queued" }); }
+      });
+      poll();
+    });
+  }
+
+  function loadPlaylist() {
+    var url = $("url").value.trim();
+    $("load-error").hidden = true;
+    if (!url) { showError("Paste a playlist link first."); return; }
+
+    var button = $("load");
+    button.disabled = true;
+    button.textContent = "Loading…";
+    post("/api/playlist", { url: url }).then(function (result) {
+      if (!result.ok || !result.data.ok) {
+        showError(result.data.error || "Could not load that playlist.");
+        return;
+      }
+      tracks = result.data.tracks;
+      selected = new Set();
+      jobId = null;
+      $("folder").textContent = "Saving to " + result.data.folder;
+      $("progress").hidden = true;
+      render();
+    }).catch(function () {
+      showError("Could not reach Downloadipy. Is it still running?");
+    }).then(function () {
+      button.disabled = false;
+      button.textContent = "Load tracks";
+    });
+  }
+
+  $("load").addEventListener("click", loadPlaylist);
+  $("url").addEventListener("keydown", function (event) {
+    if (event.key === "Enter") { loadPlaylist(); }
+  });
+  $("all").addEventListener("click", function () {
+    tracks.forEach(function (track) { selected.add(track.id); });
+    render();
+  });
+  $("none").addEventListener("click", function () {
+    selected = new Set();
+    render();
+  });
+  $("download").addEventListener("click", startDownload);
+})();
+</script>
+</body>
+</html>

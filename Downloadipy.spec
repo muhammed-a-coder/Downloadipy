@@ -39,6 +39,12 @@ for name in BINARY_NAMES:
         )
     binaries.append((source, "bin"))
 
+# the phone page served by `Downloadipy.exe --web`
+web_page = os.path.join(HERE, "webui.html")
+if not os.path.isfile(web_page):
+    raise SystemExit("Missing " + web_page)
+datas.append((web_page, "."))
+
 a = Analysis(
     ["downloadipy.py"],
     pathex=[HERE],

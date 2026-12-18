@@ -157,6 +157,34 @@ class MatcherTests(unittest.TestCase):
         with self.assertRaises(app.NoMatchError):
             app.pick_match(spotify, candidates)
 
+class LyricTests(unittest.TestCase):
+    def test_title_variants_drop_the_featured_artist_and_brackets(self):
+        self.assertEqual(
+            app._lyric_title_variants("Song (feat. Someone)"),
+            ["Song (feat. Someone)", "Song"],
+        )
+        self.assertEqual(
+            app._lyric_title_variants("Song [From GTAVI: Original Score]"),
+            ["Song [From GTAVI: Original Score]", "Song"],
+        )
+        self.assertEqual(app._lyric_title_variants("Plain Title"), ["Plain Title"])
+
+    def test_a_record_by_another_artist_is_not_used(self):
+        record = {"artistName": "Some Cover Band", "trackName": "Minecraft", "duration": 120}
+        self.assertFalse(app._same_song(record, "Some Producer", "Minecraft", 120))
+
+    def test_a_record_for_another_song_is_not_used(self):
+        record = {"artistName": "Some Producer", "trackName": "Different Song", "duration": 120}
+        self.assertFalse(app._same_song(record, "Some Producer", "Minecraft", 120))
+
+    def test_a_record_with_the_wrong_length_is_not_used(self):
+        record = {"artistName": "Some Producer", "trackName": "Minecraft", "duration": 240}
+        self.assertFalse(app._same_song(record, "Some Producer", "Minecraft", 120))
+
+    def test_a_matching_record_is_used(self):
+        record = {"artistName": "Some Producer", "trackName": "Minecraft", "duration": 122}
+        self.assertTrue(app._same_song(record, "Some Producer", "Minecraft", 120))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

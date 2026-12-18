@@ -16,13 +16,15 @@ Usage:
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
 import unicodedata
 import uuid
 from concurrent import futures
-from urllib.parse import quote, unquote
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import requests
 import yt_dlp
@@ -563,27 +565,90 @@ def embed_cover(filepath, image_bytes, mime):
     audio.save()
 
 
-def fetch_lyrics(artist, title):
-    """Return (plain_text, synced_text) lyrics for a track, or (None, None).
+def _lyric_title_variants(title):
+    """The title as-is, plus the same title without "(feat. …)" or a suffix."""
+    variants = [(title or "").strip()]
+    base = _FEATURED.sub(" ", title or "")
+    base = re.sub(r"\s*[\[(][^\])]*[\])]\s*$", "", base).strip()
+    if base and base.lower() != (title or "").strip().lower():
+        variants.append(base)
+    return [name for name in variants if name]
 
-    Uses the public LRCLib API first (no key), then Lyrics.ovh as a fallback.
+
+def _same_song(record, artist, title, duration=None):
+    """True when a lyrics record is this song, not a namesake by someone else."""
+    record_artist = _norm(record.get("artistName"))
+    record_title = _norm(record.get("trackName"))
+    if not record_artist or not record_title:
+        return False
+    wanted_artist = _norm(artist)
+    if wanted_artist and not (
+        wanted_artist in record_artist or record_artist in wanted_artist
+    ):
+        return False
+    if not _title_matches(title, record.get("trackName")):
+        return False
+    record_duration = record.get("duration")
+    if duration and record_duration:
+        try:
+            if abs(float(record_duration) - float(duration)) > 5:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
+def fetch_lyrics(artist, title, duration=None):
+    """Return (plain, synced, source) for this track.
+
+    Sources, in order: LRCLib's exact lookup, LRCLib's search (which copes with
+    a title spelled slightly differently), then Lyrics.ovh. Every LRCLib record
+    is checked against the artist, the title and the length, so a different
+    song's lyrics are never used. (None, None, None) means nothing was found.
     """
-    try:
-        resp = requests.get(
-            "https://lrclib.net/api/get",
-            params=[("artist_name", artist), ("track_name", title)],
-            headers=HEADERS,
-            timeout=20,
-        )
-        if resp.status_code == 200:
-            data = resp.json()
-            if isinstance(data, dict):
-                plain = (data.get("plainLyrics") or "").strip()
-                synced = (data.get("syncedLyrics") or "").strip()
-                if plain or synced:
-                    return (plain or None), (synced or None)
-    except Exception:
-        pass
+    queries = [
+        (artist, variant)
+        for variant in _lyric_title_variants(title)
+    ]
+
+    for query_artist, query_title in queries:
+        try:
+            resp = requests.get(
+                "https://lrclib.net/api/get",
+                params=[("artist_name", query_artist), ("track_name", query_title)],
+                headers=HEADERS,
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                record = resp.json()
+                if isinstance(record, dict) and _same_song(record, artist, title, duration):
+                    plain = (record.get("plainLyrics") or "").strip()
+                    synced = (record.get("syncedLyrics") or "").strip()
+                    if plain or synced:
+                        return plain or None, synced or None, "LRCLib"
+        except Exception:
+            pass
+
+        try:
+            resp = requests.get(
+                "https://lrclib.net/api/search",
+                params=[("artist_name", query_artist), ("track_name", query_title)],
+                headers=HEADERS,
+                timeout=20,
+            )
+            if resp.status_code == 200:
+                for record in resp.json() or []:
+                    if not isinstance(record, dict):
+                        continue
+                    if not _same_song(record, artist, title, duration):
+                        continue
+                    plain = (record.get("plainLyrics") or "").strip()
+                    synced = (record.get("syncedLyrics") or "").strip()
+                    if plain or synced:
+                        return plain or None, synced or None, "LRCLib"
+        except Exception:
+            pass
+
     try:
         resp = requests.get(
             f"https://api.lyrics.ovh/v1/{quote(artist)}/{quote(title)}",
@@ -593,10 +658,11 @@ def fetch_lyrics(artist, title):
         if resp.status_code == 200:
             lyrics = (resp.json().get("lyrics") or "").strip()
             if lyrics:
-                return lyrics, None
+                return lyrics, None, "Lyrics.ovh"
     except Exception:
         pass
-    return None, None
+
+    return None, None, None
 
 
 def embed_lyrics(filepath, plain, synced):
@@ -627,6 +693,9 @@ def embed_lyrics(filepath, plain, synced):
     audio.save()
 
 
+CURRENT_PROGRESS = {"percent": ""}
+
+
 def progress_hook(state):
     if state.get("status") == "downloading":
         pct = state.get("_percent_str", "").strip()
@@ -637,6 +706,7 @@ def progress_hook(state):
             line += f" @ {speed}"
         if eta:
             line += f" (eta {eta})"
+        CURRENT_PROGRESS["percent"] = pct
         sys.stdout.write("\r" + line + "   ")
         sys.stdout.flush()
     elif state.get("status") == "finished":
@@ -753,10 +823,15 @@ def download_track(track, dest):
         if cover:
             embed_cover(target, cover[0], cover[1])
             extras.append("cover")
-        plain, synced = fetch_lyrics(artist, title)
+        primary = (meta.get("artists") or [artist])[0]
+        plain, synced, source = fetch_lyrics(
+            primary, meta.get("title") or title, track.get("duration")
+        )
         if plain or synced:
             embed_lyrics(target, plain, synced)
-            extras.append("lyrics")
+            extras.append(f"lyrics from {source}")
+        else:
+            extras.append("no lyrics found (tried LRCLib and Lyrics.ovh)")
         return target, extras
     finally:
         for f in temp_files + [
@@ -972,9 +1047,292 @@ def pause_before_exit():
         pass
 
 
+# ------------------------------------------------------------------ web ui --
+WEB_PORT = 8000
+SAVE_FOLDER = {"path": ""}
+_STATE = {"tracks": [], "job": None}
+_STATE_LOCK = threading.Lock()
+
+
+def template_path():
+    """Where webui.html lives: next to the script, or inside a frozen exe."""
+    base = getattr(sys, "_MEIPASS", None) or SCRIPT_DIR
+    return os.path.join(base, "webui.html")
+
+
+def lan_ip():
+    """The address a phone on the same network should use."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def playlist_tracks(url):
+    """Scrape a public playlist and number the tracks for the web page."""
+    playlist_id = extract_playlist_id(url)
+    if not playlist_id:
+        raise ValueError(
+            "That does not look like a Spotify playlist link. Paste one that "
+            "starts with https://open.spotify.com/playlist/"
+        )
+
+    html = fetch_page("https://open.spotify.com/embed/playlist/" + playlist_id)
+    tracks = extract_tracks(html)
+    if not tracks:
+        html = fetch_page("https://open.spotify.com/playlist/" + playlist_id)
+        tracks = extract_tracks(html)
+    if not tracks:
+        raise ValueError(
+            "No tracks found. The playlist may be private, or Spotify changed "
+            "the page. Only public playlists work."
+        )
+
+    for index, track in enumerate(tracks, 1):
+        track["id"] = index
+    return tracks
+
+
+def run_job(job, tracks, folder):
+    """Download the ticked tracks one at a time, recording each outcome."""
+    os.makedirs(folder, exist_ok=True)
+    for track in tracks:
+        item = job["items"][track["id"]]
+        job["current"] = track["id"]
+        item["status"] = "working"
+        item["message"] = "searching YouTube"
+        CURRENT_PROGRESS["percent"] = ""
+        try:
+            target, extras = download_track(track, folder)
+            item["status"] = "saved"
+            item["file"] = os.path.basename(target)
+            item["message"] = ", ".join(extras)
+        except NoMatchError as exc:
+            item["status"] = "nomatch"
+            item["message"] = str(exc)
+        except Exception as exc:
+            item["status"] = "failed"
+            item["message"] = str(exc).split("\n")[0][:200]
+        finally:
+            job["current"] = None
+            CURRENT_PROGRESS["percent"] = ""
+    job["state"] = "done"
+
+
+def job_status(job_id):
+    with _STATE_LOCK:
+        job = _STATE.get("job")
+        if not job or job["id"] != job_id:
+            return {"ok": False, "error": "unknown job"}
+        items = [dict({"id": track_id}, **job["items"][track_id]) for track_id in job["order"]]
+        counts = {"saved": 0, "nomatch": 0, "failed": 0, "pending": 0}
+        for item in items:
+            status = item["status"]
+            if status in counts:
+                counts[status] += 1
+            else:
+                counts["pending"] += 1
+        return {
+            "ok": True,
+            "state": job["state"],
+            "items": items,
+            "counts": counts,
+            "current": job.get("current"),
+            "percent": CURRENT_PROGRESS.get("percent") or "",
+        }
+
+
+class WebHandler(BaseHTTPRequestHandler):
+    server_version = "Downloadipy"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def _send(self, status, payload, content_type):
+        data = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _json(self, status, payload):
+        self._send(status, json.dumps(payload), "application/json; charset=utf-8")
+
+    def _payload(self):
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        raw = self.rfile.read(size) if size else b""
+        try:
+            data = json.loads(raw.decode("utf-8") or "{}")
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def do_GET(self):
+        parts = urlsplit(self.path)
+        if parts.path in ("/", "/index.html"):
+            try:
+                with open(template_path(), "r", encoding="utf-8") as handle:
+                    page = handle.read()
+            except OSError:
+                self._send(500, "webui.html is missing next to Downloadipy.",
+                           "text/plain; charset=utf-8")
+                return
+            self._send(200, page, "text/html; charset=utf-8")
+            return
+        if parts.path == "/api/job":
+            job_id = (parse_qs(parts.query).get("id") or [""])[0]
+            self._json(200, job_status(job_id))
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def do_POST(self):
+        parts = urlsplit(self.path)
+        if parts.path == "/api/playlist":
+            self._load_playlist()
+            return
+        if parts.path == "/api/download":
+            self._start_download()
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def _load_playlist(self):
+        url = str(self._payload().get("url") or "").strip()
+        try:
+            tracks = playlist_tracks(url)
+        except ValueError as exc:
+            self._json(400, {"ok": False, "error": str(exc)})
+            return
+        except Exception as exc:
+            self._json(400, {"ok": False,
+                             "error": "Could not read that playlist: " + str(exc)})
+            return
+
+        with _STATE_LOCK:
+            _STATE["tracks"] = tracks
+            _STATE["job"] = None
+
+        self._json(200, {
+            "ok": True,
+            "folder": SAVE_FOLDER["path"],
+            "tracks": [
+                {
+                    "id": track["id"],
+                    "artist": track["artist"],
+                    "title": track["title"],
+                    "length": _mmss(track["duration"]) if track["duration"] else "",
+                }
+                for track in tracks
+            ],
+        })
+
+    def _start_download(self):
+        wanted = set()
+        for value in self._payload().get("ids") or []:
+            try:
+                wanted.add(int(value))
+            except (TypeError, ValueError):
+                continue
+
+        busy = False
+        with _STATE_LOCK:
+            job = _STATE.get("job")
+            if job and job["state"] == "running":
+                busy = True
+            else:
+                tracks = [t for t in _STATE["tracks"] if t["id"] in wanted]
+                if tracks:
+                    job = {
+                        "id": uuid.uuid4().hex,
+                        "state": "running",
+                        "items": {t["id"]: {"status": "queued", "message": ""} for t in tracks},
+                        "order": [t["id"] for t in tracks],
+                        "current": None,
+                    }
+                    _STATE["job"] = job
+
+        if busy:
+            self._json(409, {"ok": False, "error": "A download is already running."})
+            return
+        if not tracks:
+            self._json(400, {"ok": False, "error": "Tick at least one track first."})
+            return
+
+        threading.Thread(
+            target=run_job, args=(job, tracks, SAVE_FOLDER["path"]), daemon=True
+        ).start()
+        self._json(200, {"ok": True, "job": job["id"], "total": len(tracks)})
+
+
+def web_main(args):
+    port = WEB_PORT
+    folder = DEFAULT_FOLDER
+
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("--port", "-p") and index + 1 < len(args):
+            try:
+                port = int(args[index + 1])
+            except ValueError:
+                print(c("--port needs a number, for example --port 8080", RED))
+                sys.exit(1)
+            index += 2
+        elif arg in ("--folder", "-f") and index + 1 < len(args):
+            folder = os.path.abspath(args[index + 1])
+            index += 2
+        else:
+            print(c(f"Unknown option for --web: {arg}", RED))
+            print(c("Usage: downloadipy --web [--port 8000] [--folder PATH]", DIM))
+            sys.exit(1)
+
+    SAVE_FOLDER["path"] = folder
+    os.makedirs(folder, exist_ok=True)
+
+    try:
+        server = ThreadingHTTPServer(("0.0.0.0", port), WebHandler)
+    except OSError as exc:
+        print(c(f"Could not listen on port {port}: {exc}", RED))
+        print(c("Try another port: downloadipy --web --port 8080", DIM))
+        sys.exit(1)
+
+    print(c(BOLD + "Downloadipy" + RESET, CYAN))
+    print(c("-" * 50, DIM))
+    print(c("Web page is running.", GREEN))
+    print()
+    print("  On this computer:  " + c(f"http://127.0.0.1:{port}", BOLD))
+    print("  On your phone:     " + c(f"http://{lan_ip()}:{port}", BOLD))
+    print()
+    print(c("Open that address in the phone's browser, on the same Wi-Fi.", DIM))
+    print(c(f"Saving files to: {folder}", DIM))
+    print(c("Anyone on this network can open the page while it runs.", DIM))
+    print(c("Press Ctrl-C to stop.", DIM))
+    print()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print()
+        print(c("Stopped.", YELLOW))
+    finally:
+        server.server_close()
+
+
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:2] in (["--web"], ["--serve"]):
+            web_main(sys.argv[2:])
+        else:
+            main()
     except KeyboardInterrupt:
         print("\n" + c("Interrupted by user.", YELLOW))
         sys.exit(130)
