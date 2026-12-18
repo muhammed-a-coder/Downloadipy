@@ -23,6 +23,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Run the matcher tests
+        run: python -m unittest discover -s tests -v
+
       - name: Fetch the binaries that ship inside the exe
         shell: pwsh
         run: |

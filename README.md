@@ -167,11 +167,12 @@ Use it in line with the upstream project's conditions.
 
 ## ⚠️ Disclaimer
 
-Track searches are best-effort: YouTube's matching is automated, so an
-occasional result may be a cover, live version, or differently-labeled
-upload — the ID3 tags are set from Spotify's metadata, not the video's.
-Free/community-maintained scraping paths can also break as sites change.
-Verify important downloads against the original track before relying on them.
+Track matching is strict on purpose: a track is only downloaded when a
+YouTube result is the same length as the Spotify track, so a playlist can end
+up with a few `NO MATCH` lines instead of files. That is deliberate — a wrong
+file is worse than a miss. Free/community-maintained scraping paths can also
+break as sites change. Verify important downloads against the original track
+before relying on them.
 
 ---
 

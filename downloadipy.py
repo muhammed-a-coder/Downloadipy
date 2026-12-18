@@ -19,6 +19,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 import uuid
 from concurrent import futures
 from urllib.parse import quote, unquote
@@ -159,9 +160,38 @@ def _walk_track_nodes(node):
 
 
 def extract_tracks(html):
-    """Return a de-duplicated ordered list of (artist, title, uri) tuples."""
+    """Return a de-duplicated ordered list of track dicts.
+
+    Each dict carries what the matcher needs: artist, title, the Spotify track
+    uri, the length in seconds (None if the page did not give one) and the
+    track id.
+    """
     tracks = []
     seen = set()
+
+    def add(artist, title, uri, duration_ms=None):
+        artist = re.sub(r"\s+", " ", (artist or "").replace("\xa0", " ")).strip()
+        title = re.sub(r"\s+", " ", (title or "").replace("\xa0", " ")).strip()
+        if not artist or not title:
+            return
+        key = uri or f"{artist.lower()}|{title.lower()}"
+        if key in seen:
+            return
+        seen.add(key)
+        duration = None
+        try:
+            if duration_ms:
+                duration = int(round(int(duration_ms) / 1000.0))
+        except (TypeError, ValueError):
+            duration = None
+        tracks.append({
+            "artist": artist,
+            "title": title,
+            "uri": uri if uri.startswith("spotify:track:") else "",
+            "duration": duration,
+            "key": key,
+        })
+
     soup = BeautifulSoup(html, "html.parser")
 
     script = soup.find("script", id="__NEXT_DATA__")
@@ -178,20 +208,15 @@ def extract_tracks(html):
                 for item in track_list:
                     if not isinstance(item, dict):
                         continue
-                    title = (item.get("title") or "").strip()
-                    artist = (item.get("subtitle") or "").strip()
-                    uri = str(item.get("uri") or "")
-                    if title and artist and uri.startswith("spotify:track"):
-                        key = (artist.lower(), title.lower())
-                        if key not in seen:
-                            seen.add(key)
-                            tracks.append((artist, title, uri))
+                    add(
+                        item.get("subtitle"),
+                        item.get("title"),
+                        str(item.get("uri") or ""),
+                        item.get("duration"),
+                    )
             else:
                 for artist, title, uri in _walk_track_nodes(data):
-                    key = (artist.lower(), title.lower())
-                    if key not in seen:
-                        seen.add(key)
-                        tracks.append((artist, title, uri))
+                    add(artist, title, uri)
         except (ValueError, TypeError):
             pass
 
@@ -200,15 +225,265 @@ def extract_tracks(html):
             t = row.select_one('div[data-testid="tracklist-row-title"]')
             a = row.select_one('div[data-testid="tracklist-row-artists"]')
             if t and a:
-                artist = a.get_text(" ", strip=True)
-                title = t.get_text(" ", strip=True).split("\n")[0].strip()
-                if artist and title:
-                    key = (artist.lower(), title.lower())
-                    if key not in seen:
-                        seen.add(key)
-                        tracks.append((artist, title, ""))
+                add(
+                    a.get_text(" ", strip=True),
+                    t.get_text(" ", strip=True).split("\n")[0].strip(),
+                    "",
+                )
 
     return tracks
+
+
+# ---------------------------------------------------------------- matching --
+SEARCH_RESULTS = 10        # YouTube results to consider for each track
+DURATION_TOLERANCE = 3     # seconds; YouTube rounds lengths to the second
+
+# "(feat. X)", "[ft. X]", "(with X)": the same song, spelled two ways.
+_FEATURED = re.compile(
+    r"[\[(]\s*(?:feat\.?|ft\.?|featuring|with)\s[^\])]*[\])]", re.IGNORECASE
+)
+
+# Words that mean "a different recording of this song", not the Spotify master.
+# A candidate is only rejected for one of these when the Spotify title does not
+# say it too, so a live album track can still be matched to a live upload.
+_OTHER_VERSION = re.compile(
+    r"\b(?:live|cover|karaoke|instrumental|remix|remixed|demo|reaction|nightcore|"
+    r"8d|sped up|slowed|reverb|acoustic|piano version|tutorial|mashup|extended|"
+    r"1 hour|hour loop)\b",
+    re.IGNORECASE,
+)
+
+
+class NoMatchError(Exception):
+    """No YouTube result could be trusted to be the same recording."""
+
+
+def _norm(text):
+    """Lower-case, accent-free, punctuation-free form used for comparisons."""
+    text = unicodedata.normalize("NFKD", str(text or ""))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = re.sub(r"[^\w]+", " ", text.lower(), flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _mmss(seconds):
+    total = int(round(float(seconds or 0)))
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
+def _describe_gap(delta):
+    delta = int(round(delta))
+    minutes, seconds = divmod(abs(delta), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        amount = f"{hours}h {minutes:02d}m"
+    elif minutes:
+        amount = f"{minutes}m {seconds:02d}s"
+    else:
+        amount = f"{seconds}s"
+    return amount + (" longer" if delta > 0 else " shorter")
+
+
+def _title_matches(wanted, candidate):
+    """True when the two titles are the same song once noise is stripped.
+
+    Handles the usual mismatches: "feat." versus "ft.", a trailing
+    "(Official Audio)", a "- Remastered" suffix, or the uploader prefixing the
+    artist name. Length is the real guard; this only throws out uploads whose
+    titles have nothing to do with the track.
+    """
+    a, b = _norm(wanted), _norm(candidate)
+    if not a or not b:
+        return False
+    if a in b or b in a:
+        return True
+
+    wanted_words = set(_norm(_FEATURED.sub(" ", str(wanted or ""))).split())
+    candidate_words = set(_norm(_FEATURED.sub(" ", str(candidate or ""))).split())
+    if not wanted_words or not candidate_words:
+        return False
+    return wanted_words <= candidate_words or candidate_words <= wanted_words
+
+
+def _is_official(entry, artist):
+    """True for the artist's own channel or a distributor "- Topic" upload."""
+    channel = _norm(entry.get("channel") or entry.get("uploader"))
+    if not channel:
+        return False
+    if channel.endswith(" topic"):
+        return True
+    wanted = _norm(artist)
+    if not wanted:
+        return False
+    return bool(re.search(r"(^|\s)" + re.escape(wanted) + r"(\s|$)", channel))
+
+
+def _other_version(candidate_title, spotify_title):
+    """Name the version marker that makes this a different recording, or None."""
+    known = {match.group(0).lower() for match in _OTHER_VERSION.finditer(spotify_title or "")}
+    for match in _OTHER_VERSION.finditer(candidate_title or ""):
+        if match.group(0).lower() not in known:
+            return match.group(0).lower()
+    return None
+
+
+def pick_match(track, candidates, tolerance=DURATION_TOLERANCE):
+    """Pick the YouTube result that is provably the same recording.
+
+    Length is the hard filter: anything more than `tolerance` seconds away from
+    the Spotify length is rejected, which is what keeps a 13-hour podcast out of
+    a two-minute track. Survivors are ranked official upload first, then closest
+    length, then views. Raises NoMatchError rather than guessing.
+    """
+    artist = track.get("artist") or ""
+    title = track.get("title") or ""
+    wanted = track.get("duration")
+
+    ranked = []
+    reasons = {
+        "live": 0, "different title": 0, "different version": 0,
+        "no length": 0, "wrong length": 0,
+    }
+
+    for entry in candidates or []:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("live_status") in ("is_live", "is_upcoming"):
+            reasons["live"] += 1
+            continue
+        if not _title_matches(title, entry.get("title")):
+            reasons["different title"] += 1
+            continue
+        if _other_version(entry.get("title"), title):
+            reasons["different version"] += 1
+            continue
+        duration = entry.get("duration")
+        if duration is None or wanted is None:
+            reasons["no length"] += 1
+            continue
+        if abs(duration - wanted) > tolerance:
+            reasons["wrong length"] += 1
+            continue
+        official = _is_official(entry, artist)
+        ranked.append((
+            (not official, abs(duration - wanted), -(entry.get("view_count") or 0)),
+            entry,
+        ))
+
+    if not ranked:
+        raise NoMatchError(_no_match_message(track, candidates, reasons, tolerance))
+    ranked.sort(key=lambda pair: pair[0])
+    return ranked[0][1]
+
+
+def _no_match_message(track, candidates, reasons, tolerance):
+    title = track.get("title") or "?"
+    artist = track.get("artist") or "?"
+    label = f'"{title}" by {artist}'
+    entries = [entry for entry in (candidates or []) if isinstance(entry, dict)]
+    wanted = track.get("duration")
+
+    if not entries:
+        return (
+            f"NO MATCH: {label} - the YouTube search returned nothing. "
+            "Nothing was written."
+        )
+    if wanted is None:
+        return (
+            f"NO MATCH: {label} - Spotify did not report a length, so no result "
+            "can be verified. Nothing was written."
+        )
+
+    lengths = [
+        entry.get("duration") for entry in entries
+        if isinstance(entry.get("duration"), (int, float))
+    ]
+    checked = ", ".join(
+        f"{count} {reason}" for reason, count in reasons.items() if count
+    ) or "none usable"
+
+    if not lengths:
+        return (
+            f"NO MATCH: {label} - Spotify says {_mmss(wanted)} but none of the "
+            f"{len(entries)} YouTube results reported a length "
+            f"({checked}). Nothing was written."
+        )
+
+    closest = min(lengths, key=lambda value: abs(value - wanted))
+    return (
+        f"NO MATCH: {label} - Spotify says {_mmss(wanted)}; the closest of "
+        f"{len(entries)} YouTube results is {_mmss(closest)} "
+        f"({_describe_gap(closest - wanted)}, tolerance {tolerance}s). "
+        f"Rejected: {checked}. Nothing was written."
+    )
+
+
+def download_image(url):
+    """Fetch cover art as (image_bytes, mime), or None."""
+    if not url:
+        return None
+    for candidate in (url.replace("ab67616d00001e02", "ab67616d0000b273"), url):
+        try:
+            resp = requests.get(candidate, headers=HEADERS, timeout=25)
+            if resp.status_code == 200 and resp.content:
+                mime = (resp.headers.get("Content-Type") or "").split(";")[0]
+                if not mime or mime.startswith("text"):
+                    mime = (
+                        "image/jpeg"
+                        if candidate.lower().endswith((".jpg", ".jpeg"))
+                        else "image/png"
+                    )
+                return resp.content, mime
+        except requests.RequestException:
+            continue
+    return None
+
+
+_META_CACHE = {}
+
+
+def spotify_track_meta(uri):
+    """Title, artists, length and cover art from Spotify's public track page."""
+    if uri in _META_CACHE:
+        return _META_CACHE[uri]
+
+    meta = {}
+    match = re.match(r"spotify:track:([A-Za-z0-9]+)$", uri or "")
+    if match:
+        try:
+            html = fetch_page(
+                "https://open.spotify.com/embed/track/" + match.group(1), tries=2
+            )
+            script = BeautifulSoup(html, "html.parser").find(
+                "script", id="__NEXT_DATA__"
+            )
+            data = json.loads(script.string) if script and script.string else {}
+            entity = data["props"]["pageProps"]["state"]["data"]["entity"]
+            images = (entity.get("visualIdentity") or {}).get("image") or []
+            cover = None
+            if images:
+                cover = max(
+                    images, key=lambda img: img.get("maxWidth") or 0
+                ).get("url")
+            meta = {
+                "title": (entity.get("title") or entity.get("name") or "").strip(),
+                "artists": [
+                    artist.get("name")
+                    for artist in (entity.get("artists") or [])
+                    if isinstance(artist, dict) and artist.get("name")
+                ],
+                "duration": int(round((entity.get("duration") or 0) / 1000)) or None,
+                "cover": cover,
+            }
+        except Exception:
+            meta = {}
+
+    _META_CACHE[uri] = meta
+    return meta
 
 
 # --------------------------------------------------------------- download --
@@ -230,64 +505,52 @@ def unique_target(path):
     return f"{root}_{int(time.time())}{ext}"
 
 
-def embed_tags(filepath, artist, title):
+def embed_tags(filepath, track):
+    """Write the Spotify metadata into the file: title, artist, album, number."""
     try:
         tags = EasyID3(filepath)
     except ID3NoHeaderError:
         tags = EasyID3()
         tags.filename = filepath
         tags.add_tags()
-    tags["title"] = title
+
+    artists = [name for name in (track.get("artists") or []) if name]
+    artist = ", ".join(artists) or track.get("artist") or ""
+
+    tags["title"] = track.get("title") or ""
     tags["artist"] = artist
-    tags["albumartist"] = artist
-    tags["album"] = "Playlist"
-    tags["genre"] = "Downloaded"
+    if artists:
+        tags["albumartist"] = artists[0]
+    elif artist:
+        tags["albumartist"] = artist
+    if track.get("album"):
+        tags["album"] = track["album"]
+    if track.get("track_number"):
+        tags["tracknumber"] = str(track["track_number"])
     tags.save()
 
 
 def spotify_cover(uri):
     """Fetch a track's Spotify album art as (image_bytes, mime) or None."""
-    m = re.match(r"spotify:track:([A-Za-z0-9]+)$", uri or "")
-    if not m:
+    match = re.match(r"spotify:track:([A-Za-z0-9]+)$", uri or "")
+    if not match:
         return None
     try:
-        art_url = None
         for _ in range(3):
             resp = requests.get(
                 "https://open.spotify.com/oembed",
-                params={"url": "spotify:track:" + m.group(1)},
+                params={"url": "spotify:track:" + match.group(1)},
                 headers=HEADERS,
                 timeout=25,
             )
             if resp.status_code == 200:
                 art_url = (resp.json() or {}).get("thumbnail_url")
                 if art_url:
-                    break
+                    return download_image(art_url)
             time.sleep(2)
-        if not art_url:
-            return None
-
-        candidates = [
-            art_url.replace("ab67616d00001e02", "ab67616d0000b273"),
-            art_url,
-        ]
-        for url in candidates:
-            try:
-                img = requests.get(url, headers=HEADERS, timeout=25)
-                if img.status_code == 200 and img.content:
-                    mime = (img.headers.get("Content-Type") or "").split(";")[0]
-                    if not mime or mime.startswith("text"):
-                        mime = (
-                            "image/jpeg"
-                            if url.lower().endswith((".jpg", ".jpeg"))
-                            else "image/png"
-                        )
-                    return img.content, mime
-            except requests.RequestException:
-                continue
-        return None
     except Exception:
-        return None
+        pass
+    return None
 
 
 def embed_cover(filepath, image_bytes, mime):
@@ -381,8 +644,33 @@ def progress_hook(state):
         sys.stdout.flush()
 
 
-def download_track(artist, title, dest, uri=""):
-    query = f"{artist} - {title} official audio"
+def download_track(track, dest):
+    """Download the one YouTube upload that matches this Spotify track.
+
+    Never saves a guess: when no result is provably the same recording this
+    raises NoMatchError and writes nothing.
+    """
+    artist = track.get("artist") or ""
+    title = track.get("title") or ""
+    uri = track.get("uri") or ""
+
+    search_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "extract_flat": "in_playlist",
+        "socket_timeout": 60,
+        "extractor_retries": 2,
+    }
+    with yt_dlp.YoutubeDL(search_opts) as ydl:
+        results = ydl.extract_info(
+            f"ytsearch{SEARCH_RESULTS}:{artist} {title}", download=False
+        )
+    candidates = [
+        entry for entry in ((results or {}).get("entries") or []) if entry
+    ]
+    chosen = pick_match(track, candidates)
+
     prefix = f"_dl_{os.getpid()}_{uuid.uuid4().hex[:8]}"
 
     opts = {
@@ -422,11 +710,12 @@ def download_track(artist, title, dest, uri=""):
     temp_files = []
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            ydl.extract_info(f"ytsearch1:{query}", download=True)
+            ydl.extract_info(
+                chosen.get("url") or chosen.get("webpage_url") or chosen.get("id"),
+                download=True,
+            )
 
-        temp_files = [
-            f for f in os.listdir(dest) if f.startswith(prefix)
-        ]
+        temp_files = [f for f in os.listdir(dest) if f.startswith(prefix)]
         mp3s = [f for f in temp_files if f.lower().endswith(".mp3")]
         if not mp3s:
             detail = temp_files[0] if temp_files else "<none>"
@@ -435,16 +724,35 @@ def download_track(artist, title, dest, uri=""):
             )
 
         raw = os.path.join(dest, mp3s[0])
+
+        # The search hit was the right length; the file itself must be too.
+        if track.get("duration"):
+            actual = MP3(raw).info.length
+            if abs(actual - track["duration"]) > DURATION_TOLERANCE + 1:
+                raise NoMatchError(
+                    f'NO MATCH: "{title}" by {artist} - the download runs '
+                    f"{_mmss(actual)} but Spotify says {_mmss(track['duration'])}; "
+                    "discarded, nothing was written."
+                )
+
         target = os.path.join(dest, f"{safe_filename(title)}.mp3")
         target = unique_target(target)
         os.replace(raw, target)
-        embed_tags(target, artist, title)
+
+        meta = spotify_track_meta(uri)
+        embed_tags(target, {
+            "title": meta.get("title") or title,
+            "artists": meta.get("artists") or [artist],
+            "artist": artist,
+            "album": meta.get("album"),
+            "track_number": meta.get("track_number"),
+        })
+
         extras = []
-        if uri:
-            cover = spotify_cover(uri)
-            if cover:
-                embed_cover(target, cover[0], cover[1])
-                extras.append("cover")
+        cover = download_image(meta.get("cover")) or spotify_cover(uri)
+        if cover:
+            embed_cover(target, cover[0], cover[1])
+            extras.append("cover")
         plain, synced = fetch_lyrics(artist, title)
         if plain or synced:
             embed_lyrics(target, plain, synced)
@@ -541,10 +849,12 @@ def main():
     print(c(f"Found {len(tracks)} track(s):", GREEN))
     table_width = 18
     col_w = (80 - table_width - 2) // 2
-    for i, (artist, title, _uri) in enumerate(tracks, 1):
+    for i, track in enumerate(tracks, 1):
         line = f"  {c(f'[{i:02d}]', CYAN)} "
-        line += f"{artist[:col_w]:<{col_w}} " + c("|", DIM)
-        line += f" {title[:col_w]:<{col_w}}"
+        line += f"{track['artist'][:col_w]:<{col_w}} " + c("|", DIM)
+        line += f" {track['title'][:col_w]:<{col_w}}"
+        if track.get("duration"):
+            line += " " + c(_mmss(track["duration"]), DIM)
         print(line)
     print()
 
@@ -552,12 +862,18 @@ def main():
 
     start = time.time()
     done = set()
+    unmatched = set()
     attempts = 0
 
-    while len(done) < len(tracks) and attempts < 3:
+    while len(done) + len(unmatched) < len(tracks) and attempts < 3:
         attempts += 1
-        queue = [t for t in tracks if t not in done]
-        for idx, (artist, title, uri) in enumerate(queue, 1):
+        queue = [
+            track for track in tracks
+            if track["key"] not in done and track["key"] not in unmatched
+        ]
+        for idx, track in enumerate(queue, 1):
+            artist = track["artist"]
+            title = track["title"]
             if attempts > 1:
                 print(
                     c(
@@ -577,9 +893,9 @@ def main():
                     flush=True,
                 )
             try:
-                target, extras = download_track(artist, title, folder, uri)
+                target, extras = download_track(track, folder)
                 if target:
-                    done.add((artist, title))
+                    done.add(track["key"])
                     suffix = " (" + ", ".join(extras) + ")" if extras else ""
                     print(
                         c(
@@ -589,22 +905,36 @@ def main():
                     )
                 else:
                     print(c("      FAILED: no output file", RED))
+            except NoMatchError as exc:
+                unmatched.add(track["key"])
+                print(c(f"      {exc}", YELLOW))
             except Exception as exc:
                 msg = str(exc).split("\n")[0][:200]
                 print(c(f"      FAILED: {msg}", RED))
             print()
             time.sleep(1.5)
 
-        remaining = len(tracks) - len(done)
+        remaining = len(tracks) - len(done) - len(unmatched)
         if remaining and attempts < 3:
             print(c(f"{remaining} track(s) failed - retrying...", YELLOW))
             print(c("-" * 50, DIM))
 
     ok = len(done)
-    skipped = len(tracks) - ok
+    missed = len(unmatched)
+    failed = len(tracks) - ok - missed
     elapsed = time.time() - start
     print(c("=" * 50, DIM))
-    print(c(f"Done! {ok} downloaded, {skipped} skipped, in {elapsed:.0f}s", CYAN))
+    print(c(
+        f"Done! {ok} downloaded, {missed} no match, {failed} failed, "
+        f"in {elapsed:.0f}s",
+        CYAN,
+    ))
+    if missed:
+        print(c(
+            "Tracks marked NO MATCH were skipped on purpose: nothing on YouTube "
+            "matched Spotify's length, and a wrong file is worse than a miss.",
+            YELLOW,
+        ))
     print(c(f"Files are in: {folder}", GREEN))
 
 
