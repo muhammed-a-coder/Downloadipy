@@ -25,12 +25,23 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
+      # The ubuntu runner already has the Android SDK, with ANDROID_HOME set
+      # and the licenses accepted, so the build uses that SDK instead of
+      # installing a second one. The android-actions/setup-android step used to
+      # be here and failed on this runner: "Failed to find package 'tools'"
+      # while accepting licenses, exit code 1, before the build even started.
       - name: Install the SDK packages the build needs
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_HOME:-}" ]; then
+            echo "ANDROID_HOME is not set on this runner" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          sdkmanager --version
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
