@@ -76,7 +76,7 @@
             android:textColor="#8A93A3"
             android:textSize="13sp" />
 
-        <!-- Start: paste a link, or sign in -->
+        <!-- Start: paste a link -->
 
         <LinearLayout
             android:id="@+id/startPanel"
@@ -92,6 +92,21 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:padding="6dp">
+
+                <TextView
+                    android:id="@+id/paste"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_soft"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="10dp"
+                    android:text="@string/paste"
+                    android:textColor="#DDE3EC"
+                    android:textSize="13sp" />
 
                 <EditText
                     android:id="@+id/url"

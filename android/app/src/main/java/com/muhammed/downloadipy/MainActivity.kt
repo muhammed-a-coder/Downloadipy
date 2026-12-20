@@ -1,6 +1,7 @@
 package com.muhammed.downloadipy
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +28,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bottomBar: View
     private lateinit var urlField: EditText
     private lateinit var loadButton: Button
+    private lateinit var pasteButton: TextView
     private lateinit var statusView: TextView
     private lateinit var countView: TextView
     private lateinit var selectAllView: TextView
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         bottomBar = findViewById(R.id.bottomBar)
         urlField = findViewById(R.id.url)
         loadButton = findViewById(R.id.load)
+        pasteButton = findViewById(R.id.paste)
         statusView = findViewById(R.id.status)
         countView = findViewById(R.id.count)
         selectAllView = findViewById(R.id.selectAll)
@@ -73,6 +76,7 @@ class MainActivity : AppCompatActivity() {
 
         urlField.inputType = InputType.TYPE_TEXT_VARIATION_URI
         loadButton.setOnClickListener { load() }
+        pasteButton.setOnClickListener { pasteFromClipboard() }
         selectAllView.setOnClickListener { toggleAll() }
         downloadButton.setOnClickListener { startDownload() }
         backView.setOnClickListener { showTracks(false) }
@@ -109,6 +113,29 @@ class MainActivity : AppCompatActivity() {
         backView.visibility = if (tracks) View.VISIBLE else View.GONE
         if (!tracks) taglineView.text = getString(R.string.tagline)
         updateCount()
+    }
+
+    /** One tap puts the whole link in the field, so a fragment cannot happen. */
+    private fun pasteFromClipboard() {
+        val manager = getSystemService(ClipboardManager::class.java)
+        val clip = manager?.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+        } else {
+            ""
+        }
+        if (text.isBlank()) {
+            showStatus("Nothing to paste: the clipboard is empty.", true)
+            return
+        }
+        val oneLine = text.replace(Regex("\\s+"), " ").trim()
+        urlField.setText(oneLine)
+        urlField.setSelection(urlField.text.length)
+        val id = PlaylistLink.playlistId(oneLine)
+        showStatus(
+            if (id != null) "Pasted. Tap Load." else "Pasted, but that does not look like a playlist link.",
+            id == null
+        )
     }
 
     private fun load() {

@@ -5,14 +5,15 @@ import com.yausername.youtubedl_android.YoutubeDL
 
 /**
  * yt-dlp ships inside the APK, pinned by youtubedl-android, so a change on
- * YouTube's side breaks downloads until a new build is published. Ask the
- * library for its current release once per app process. The copy inside the
- * app is never touched, so a phone with no connection keeps working exactly as
- * before and a failed update costs nothing but a message.
+ * YouTube's side breaks downloads until a new build is published. Start the
+ * library first, then ask it for its current release, once per app process.
+ * The copy inside the app is never touched, so a phone with no connection
+ * keeps working exactly as before and a failed update costs nothing but a
+ * message.
  */
 object Updater {
 
-    /** Set when the update failed; null while it worked or was never tried. */
+    /** Set when the start or the update failed; null while it worked. */
     @Volatile
     var message: String? = null
         private set
@@ -32,26 +33,45 @@ object Updater {
         val app = context.applicationContext
         Thread {
             try {
-                YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
-                message = null
-            } catch (error: Exception) {
-                val bundled = try {
-                    YoutubeDL.getInstance().version(app)
-                } catch (ignored: Exception) {
-                    null
+                // The update cannot run before the library is initialised; that
+                // was the "instance not initialized" bug in 1.4.2.
+                try {
+                    YoutubeDL.getInstance().init(app)
+                } catch (error: Exception) {
+                    message = "yt-dlp could not start: " + reason(error) +
+                        ". Downloads will not work until this succeeds; if it keeps failing, reinstall the app."
+                    return@Thread
                 }
-                val reason = (error.message ?: "").lineSequence().firstOrNull { it.isNotBlank() }
-                message = buildString {
-                    append("Could not update yt-dlp")
-                    if (!bundled.isNullOrBlank()) {
-                        append("; still using the copy inside the app ($bundled)")
+
+                try {
+                    YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel.STABLE)
+                    message = null
+                } catch (error: Exception) {
+                    val bundled = try {
+                        YoutubeDL.getInstance().version(app)
+                    } catch (ignored: Exception) {
+                        null
                     }
-                    if (!reason.isNullOrBlank()) append(": $reason")
-                    append(". If downloads start failing, YouTube changed something and a new app build is needed.")
+                    message = buildString {
+                        append("Could not update yt-dlp")
+                        if (!bundled.isNullOrBlank()) {
+                            append("; still using the copy inside the app ($bundled)")
+                        }
+                        append(": ")
+                        append(reason(error))
+                        append(". If downloads start failing, YouTube changed something and a new app build is needed.")
+                    }
                 }
             } finally {
                 finished = true
             }
         }.start()
     }
+
+    private fun reason(error: Exception): String =
+        (error.message ?: error.javaClass.simpleName).lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.removeSuffix(".")
+            ?: error.javaClass.simpleName
 }

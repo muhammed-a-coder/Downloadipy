@@ -47,7 +47,12 @@ object Spotify {
     /** Raised with a sentence the screen can show as it is. */
     class PlaylistError(message: String) : Exception(message)
 
-    private class Page(val tracks: List<Track>, val unavailable: String?, val readable: Boolean)
+    private class Page(
+        val tracks: List<Track>,
+        val unavailable: String?,
+        val readable: Boolean,
+        val status: Int = 0
+    )
 
     /**
      * Tracks of a public playlist, read from Spotify's public embed page: the
@@ -72,9 +77,17 @@ object Spotify {
             )
         }
         if (page.unavailable != null) {
+            val notFound = page.status == 404 ||
+                page.unavailable.contains("not found", ignoreCase = true)
             throw PlaylistError(
                 "Spotify says this playlist is not available: \"" + page.unavailable + "\". " +
-                    "It may be private, deleted, or the id may be wrong. Only public playlists can be read."
+                    "It may be private, deleted, or the id may be wrong. Only public playlists can be read." +
+                    if (notFound) {
+                        " If this playlist is yours, open it in Spotify, tap the three dots and choose " +
+                            "\"Make public\" - private playlists cannot be read from outside your account."
+                    } else {
+                        ""
+                    }
             )
         }
         throw PlaylistError("That playlist has no tracks the app can read.")
@@ -95,7 +108,7 @@ object Spotify {
             val title = pageProps?.optString("title").orEmpty()
             val status = pageProps?.optInt("status", 0) ?: 0
             val note = title.ifEmpty { if (status > 0) "error " + status else "" }
-            return Page(emptyList(), note.ifEmpty { null }, true)
+            return Page(emptyList(), note.ifEmpty { null }, true, status)
         }
         val list = entity.optJSONArray("trackList") ?: return Page(emptyList(), null, true)
 
