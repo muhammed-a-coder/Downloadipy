@@ -1,7 +1,10 @@
 package com.muhammed.downloadipy
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -9,23 +12,40 @@ import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    private companion object {
+        const val START = 0
+        const val PLAYLISTS = 1
+        const val TRACKS = 2
+    }
+
+    private lateinit var backView: TextView
+    private lateinit var taglineView: TextView
+    private lateinit var signOutView: TextView
+    private lateinit var startPanel: LinearLayout
+    private lateinit var playlistScroll: View
+    private lateinit var columnOne: LinearLayout
+    private lateinit var columnTwo: LinearLayout
+    private lateinit var trackHeader: View
+    private lateinit var trackScroll: View
+    private lateinit var bottomBar: View
     private lateinit var urlField: EditText
-    private lateinit var loadButton: Button
+    private lateinit var loadButton: android.widget.Button
+    private lateinit var signInButton: android.widget.Button
     private lateinit var statusView: TextView
     private lateinit var countView: TextView
+    private lateinit var selectAllView: TextView
     private lateinit var listView: LinearLayout
-    private lateinit var downloadButton: Button
+    private lateinit var downloadButton: android.widget.Button
     private lateinit var progressView: TextView
 
     private val selected = LinkedHashSet<Int>()
@@ -34,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var polling = false
     private var updateShown = false
+    private var screen = START
 
     private class Row(
         val root: LinearLayout,
@@ -48,17 +69,33 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        backView = findViewById(R.id.back)
+        taglineView = findViewById(R.id.tagline)
+        signOutView = findViewById(R.id.signOut)
+        startPanel = findViewById(R.id.startPanel)
+        playlistScroll = findViewById(R.id.playlistScroll)
+        columnOne = findViewById(R.id.columnOne)
+        columnTwo = findViewById(R.id.columnTwo)
+        trackHeader = findViewById(R.id.trackHeader)
+        trackScroll = findViewById(R.id.trackScroll)
+        bottomBar = findViewById(R.id.bottomBar)
         urlField = findViewById(R.id.url)
         loadButton = findViewById(R.id.load)
+        signInButton = findViewById(R.id.signIn)
         statusView = findViewById(R.id.status)
         countView = findViewById(R.id.count)
+        selectAllView = findViewById(R.id.selectAll)
         listView = findViewById(R.id.list)
         downloadButton = findViewById(R.id.download)
         progressView = findViewById(R.id.progress)
 
         urlField.inputType = InputType.TYPE_TEXT_VARIATION_URI
         loadButton.setOnClickListener { load() }
+        signInButton.setOnClickListener { SpotifyAuth.signIn(this) }
+        signOutView.setOnClickListener { signOut() }
+        selectAllView.setOnClickListener { toggleAll() }
         downloadButton.setOnClickListener { startDownload() }
+        backView.setOnClickListener { goBack() }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -67,20 +104,198 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateCount()
+        val redirected = handleAuth(intent)
+        if (!redirected) {
+            if (SpotifyAuth.isSignedIn(this)) {
+                showScreen(PLAYLISTS)
+                loadPlaylists()
+            } else {
+                showScreen(START)
+            }
+        }
         Updater.run(this)
         watchUpdate()
     }
 
-    override fun onResume() {
-        super.onResume()
-        startPolling()
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) {
+            setIntent(intent)
+            handleAuth(intent)
+        }
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        handler.removeCallbacksAndMessages(null)
-        worker.shutdownNow()
+    /** True when this launch came back from Spotify. */
+    private fun handleAuth(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (data.scheme != "com.muhammed.downloadipy" || data.host != "callback") return false
+        showStatus("Finishing sign-in…", false)
+        worker.execute {
+            val error = SpotifyAuth.handleRedirect(this, data)
+            runOnUiThread {
+                if (error != null) {
+                    showStatus(error, true)
+                    showScreen(START)
+                } else {
+                    showStatus("Signed in to Spotify", false)
+                    showScreen(PLAYLISTS)
+                    loadPlaylists()
+                }
+            }
+        }
+        return true
     }
+
+    private fun signOut() {
+        SpotifyAuth.signOut(this)
+        Session.tracks = emptyList()
+        selected.clear()
+        rows.clear()
+        listView.removeAllViews()
+        columnOne.removeAllViews()
+        columnTwo.removeAllViews()
+        taglineView.text = getString(R.string.tagline)
+        showStatus("Signed out", false)
+        showScreen(START)
+    }
+
+    private fun goBack() {
+        if (screen == TRACKS) {
+            if (SpotifyAuth.isSignedIn(this)) {
+                showScreen(PLAYLISTS)
+            } else {
+                showScreen(START)
+            }
+        } else {
+            showScreen(START)
+        }
+    }
+
+    private fun showScreen(target: Int) {
+        screen = target
+        startPanel.visibility = if (target == START) View.VISIBLE else View.GONE
+        playlistScroll.visibility = if (target == PLAYLISTS) View.VISIBLE else View.GONE
+        trackScroll.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
+        trackHeader.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
+        bottomBar.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
+        backView.visibility = if (target == START) View.GONE else View.VISIBLE
+        signOutView.visibility =
+            if (target == PLAYLISTS && SpotifyAuth.isSignedIn(this)) View.VISIBLE else View.GONE
+        if (target == START) taglineView.text = getString(R.string.tagline)
+        if (target == PLAYLISTS) {
+            val name = SpotifyAuth.accountName(this)
+            taglineView.text = if (name.isNullOrEmpty()) "Your playlists" else "Your playlists · $name"
+        }
+        updateCount()
+    }
+
+    // --- Spotify playlists -------------------------------------------------
+
+    private fun loadPlaylists() {
+        showStatus("Loading your playlists…", false)
+        worker.execute {
+            val token = SpotifyAuth.token(this)
+            if (token == null) {
+                runOnUiThread {
+                    SpotifyAuth.signOut(this)
+                    showStatus("Spotify needs you to sign in again.", true)
+                    showScreen(START)
+                }
+                return@execute
+            }
+            SpotifyAuth.rememberName(this, SpotifyApi.me(token))
+            val playlists = SpotifyApi.playlists(token)
+            runOnUiThread {
+                renderPlaylists(playlists)
+                if (playlists.isEmpty()) {
+                    showStatus("No playlists came back. Public playlists you follow may need the link instead.", true)
+                } else {
+                    showStatus("${playlists.size} playlists", false)
+                }
+            }
+        }
+    }
+
+    private fun renderPlaylists(playlists: List<SpotifyApi.Playlist>) {
+        columnOne.removeAllViews()
+        columnTwo.removeAllViews()
+        for ((index, playlist) in playlists.withIndex()) {
+            val card = playlistCard(playlist)
+            val column = if (index % 2 == 0) columnOne else columnTwo
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            params.bottomMargin = dp(12)
+            column.addView(card, params)
+        }
+    }
+
+    private fun playlistCard(playlist: SpotifyApi.Playlist): View {
+        val card = LinearLayout(this)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = getDrawable(R.drawable.bg_row)
+        card.setPadding(dp(8), dp(8), dp(8), dp(10))
+        card.isClickable = true
+
+        val cover = ImageView(this)
+        cover.scaleType = ImageView.ScaleType.CENTER_CROP
+        val rounded = GradientDrawable()
+        rounded.cornerRadius = dp(14).toFloat()
+        rounded.setColor(0x1AFFFFFF)
+        cover.background = rounded
+        cover.clipToOutline = true
+        card.addView(cover, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(132)))
+        Images.load(playlist.cover, cover)
+
+        val name = TextView(this)
+        name.text = playlist.name
+        name.textSize = 13f
+        name.maxLines = 2
+        name.ellipsize = android.text.TextUtils.TruncateAt.END
+        name.setTextColor(0xFFF1F4F9.toInt())
+        val nameParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        nameParams.topMargin = dp(8)
+        card.addView(name, nameParams)
+
+        val sub = TextView(this)
+        sub.text = if (playlist.count > 0) "${playlist.count} tracks" else playlist.owner
+        sub.textSize = 11f
+        sub.setTextColor(0xFF8A93A3.toInt())
+        card.addView(sub)
+
+        card.setOnClickListener { openPlaylist(playlist) }
+        return card
+    }
+
+    private fun openPlaylist(playlist: SpotifyApi.Playlist) {
+        showStatus("Loading ${playlist.name}…", false)
+        worker.execute {
+            val token = SpotifyAuth.token(this)
+            val tracks = if (token != null) {
+                SpotifyApi.tracks(token, playlist.id)
+            } else {
+                emptyList()
+            }
+            runOnUiThread {
+                if (tracks.isEmpty()) {
+                    showStatus("Spotify returned no tracks for that playlist.", true)
+                    return@runOnUiThread
+                }
+                Session.tracks = tracks
+                selected.clear()
+                taglineView.text = playlist.name
+                render(tracks)
+                showStatus("${tracks.size} tracks", false)
+                showScreen(TRACKS)
+            }
+        }
+    }
+
+    // --- pasted link -------------------------------------------------------
 
     private fun load() {
         val url = urlField.text.toString().trim()
@@ -89,29 +304,45 @@ class MainActivity : AppCompatActivity() {
             return
         }
         loadButton.isEnabled = false
+        loadButton.alpha = 0.6f
         loadButton.text = "Loading…"
         showStatus("Fetching the playlist…", false)
 
         worker.execute {
             try {
-                val tracks = Spotify.playlist(url)
+                val id = SpotifyApi.playlistId(url)
+                val token = SpotifyAuth.token(this)
+                val tracks = if (token != null && id != null) {
+                    SpotifyApi.tracks(token, id)
+                } else {
+                    emptyList()
+                }
+                val result = tracks.ifEmpty { Spotify.playlist(url) }
                 runOnUiThread {
-                    Session.tracks = tracks
+                    Session.tracks = result
                     selected.clear()
-                    render(tracks)
-                    showStatus(tracks.size.toString() + " tracks loaded", false)
-                    loadButton.isEnabled = true
-                    loadButton.text = "Load tracks"
+                    taglineView.text = "Pasted playlist"
+                    render(result)
+                    showStatus("${result.size} tracks loaded", false)
+                    showScreen(TRACKS)
+                    resetLoadButton()
                 }
             } catch (error: Exception) {
                 runOnUiThread {
                     showStatus(error.message ?: "Could not read that playlist.", true)
-                    loadButton.isEnabled = true
-                    loadButton.text = "Load tracks"
+                    resetLoadButton()
                 }
             }
         }
     }
+
+    private fun resetLoadButton() {
+        loadButton.isEnabled = true
+        loadButton.alpha = 1f
+        loadButton.text = getString(R.string.load)
+    }
+
+    // --- track list --------------------------------------------------------
 
     private fun render(tracks: List<Track>) {
         listView.removeAllViews()
@@ -120,20 +351,23 @@ class MainActivity : AppCompatActivity() {
         for (track in tracks) {
             val root = LinearLayout(this)
             root.orientation = LinearLayout.HORIZONTAL
-            root.setPadding(0, dp(12), 0, dp(12))
-            root.gravity = Gravity.TOP
+            root.gravity = Gravity.CENTER_VERTICAL
+            root.background = getDrawable(R.drawable.bg_row)
+            root.setPadding(dp(6), dp(10), dp(12), dp(10))
+            val rowParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            rowParams.bottomMargin = dp(8)
 
             val check = CheckBox(this)
             check.isChecked = false
-            check.scaleX = 1.15f
-            check.scaleY = 1.15f
-            check.setPadding(0, 0, dp(8), 0)
             check.contentDescription = track.title
             check.setOnCheckedChangeListener { _, isChecked ->
                 if (isChecked) selected.add(track.id) else selected.remove(track.id)
                 updateCount()
             }
-            root.addView(check, LinearLayout.LayoutParams(dp(44), dp(44)))
+            root.addView(check, LinearLayout.LayoutParams(dp(40), dp(40)))
 
             val meta = LinearLayout(this)
             meta.orientation = LinearLayout.VERTICAL
@@ -141,54 +375,77 @@ class MainActivity : AppCompatActivity() {
 
             val title = TextView(this)
             title.text = track.title
-            title.textSize = 16f
-            title.setTextColor(0xFFF2F4F8.toInt())
+            title.textSize = 15f
+            title.maxLines = 2
+            title.setTextColor(0xFFF1F4F9.toInt())
             meta.addView(title)
 
             val sub = TextView(this)
             sub.text = track.artist + (track.duration?.let { " · " + Matcher.mmss(it) } ?: "")
-            sub.textSize = 14f
-            sub.setTextColor(0xFF9AA3B2.toInt())
+            sub.textSize = 13f
+            sub.setTextColor(0xFF8A93A3.toInt())
             meta.addView(sub)
 
             val chip = TextView(this)
-            chip.textSize = 13f
+            chip.textSize = 11f
             chip.setPadding(dp(8), dp(2), dp(8), dp(2))
+            chip.background = getDrawable(R.drawable.bg_chip)
             chip.visibility = View.GONE
-            meta.addView(chip)
+            val chipParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            chipParams.topMargin = dp(6)
+            meta.addView(chip, chipParams)
 
             val detail = TextView(this)
-            detail.textSize = 13f
-            detail.setTextColor(0xFF9AA3B2.toInt())
+            detail.textSize = 12f
+            detail.setTextColor(0xFF8A93A3.toInt())
             detail.visibility = View.GONE
             meta.addView(detail)
 
             root.addView(meta, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             root.setOnClickListener { check.isChecked = !check.isChecked }
 
-            listView.addView(root)
+            listView.addView(root, rowParams)
             rows[track.id] = Row(root, check, title, sub, chip, detail)
-
-            val divider = View(this)
-            divider.setBackgroundColor(0xFF242832.toInt())
-            listView.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
         }
 
         updateCount()
         refresh()
     }
 
+    private fun toggleAll() {
+        val all = Session.tracks.isNotEmpty() && selected.size == Session.tracks.size
+        selected.clear()
+        if (!all) {
+            for (track in Session.tracks) selected.add(track.id)
+        }
+        for ((id, row) in rows) {
+            row.check.isChecked = selected.contains(id)
+        }
+        updateCount()
+    }
+
     private fun updateCount() {
         val total = Session.tracks.size
         val picked = selected.size
-        countView.text = if (total == 0) "" else buildString {
-            append(total)
-            append(if (total == 1) " track" else " tracks")
-            if (picked > 0) append(" · $picked selected")
+        countView.text = if (total == 0) "" else {
+            "$total tracks" + if (picked > 0) " · $picked selected" else ""
         }
-        downloadButton.isEnabled = picked > 0 && !JobState.running
-        downloadButton.text = if (picked == 0) "Download" else
-            "Download $picked " + (if (picked == 1) "track" else "tracks")
+        selectAllView.text = if (total > 0 && picked == total) {
+            getString(R.string.select_none)
+        } else {
+            getString(R.string.select_all)
+        }
+        val enabled = picked > 0 && !JobState.running
+        downloadButton.isEnabled = enabled
+        downloadButton.alpha = if (enabled) 1f else 0.45f
+        downloadButton.text = when {
+            picked == 0 -> getString(R.string.download)
+            picked == total -> "Download all $picked"
+            else -> "Download $picked"
+        }
     }
 
     private fun startDownload() {
@@ -200,10 +457,10 @@ class MainActivity : AppCompatActivity() {
                 row.detail.visibility = View.GONE
             }
         }
-        progressView.visibility = View.VISIBLE
         progressView.text = "Starting…"
         JobState.markRunning()
         DownloadService.start(this, ids)
+        updateCount()
         startPolling()
     }
 
@@ -225,17 +482,17 @@ class MainActivity : AppCompatActivity() {
 
             row.chip.visibility = View.VISIBLE
             row.chip.text = when (item.status) {
-                "working" -> "Working…"
+                "working" -> "Working"
                 "saved" -> "Saved"
                 "nomatch" -> "NO MATCH"
                 else -> "Failed"
             }
             row.chip.setTextColor(
                 when (item.status) {
-                    "saved" -> 0xFF3DDC84.toInt()
+                    "saved" -> 0xFF1ED760.toInt()
                     "nomatch" -> 0xFFFFCC66.toInt()
                     "failed" -> 0xFFFF6B6B.toInt()
-                    else -> 0xFF9AA3B2.toInt()
+                    else -> 0xFFB9C2CF.toInt()
                 }
             )
 
@@ -254,7 +511,6 @@ class MainActivity : AppCompatActivity() {
 
         if (JobState.running) {
             val done = saved + nomatch + failed
-            progressView.visibility = View.VISIBLE
             progressView.text = buildString {
                 append("Downloading ")
                 append(done + 1)
@@ -266,16 +522,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             downloadButton.isEnabled = false
-        } else if (done(saved, nomatch, failed)) {
-            progressView.visibility = View.VISIBLE
+            downloadButton.alpha = 0.45f
+        } else if (saved + nomatch + failed > 0) {
             progressView.text = "Finished: $saved saved, $nomatch no match, $failed failed"
-            downloadButton.isEnabled = selected.isNotEmpty()
+            updateCount()
         }
-
-        showUpdateFailure()
     }
 
-    /** yt-dlp could not be refreshed, so say so instead of leaving an old one in place. */
     private fun showUpdateFailure() {
         val text = Updater.message ?: return
         if (updateShown) return
@@ -283,7 +536,6 @@ class MainActivity : AppCompatActivity() {
         showStatus(text, true)
     }
 
-    /** The update runs in the background; look at it for a few seconds after launch. */
     private fun watchUpdate() {
         handler.postDelayed(object : Runnable {
             private var tries = 0
@@ -296,11 +548,9 @@ class MainActivity : AppCompatActivity() {
         }, 1500)
     }
 
-    private fun done(saved: Int, nomatch: Int, failed: Int) = (saved + nomatch + failed) > 0
-
     private fun showStatus(text: String, error: Boolean) {
         statusView.text = text
-        statusView.setTextColor(if (error) 0xFFFF6B6B.toInt() else 0xFF9AA3B2.toInt())
+        statusView.setTextColor(if (error) 0xFFFF8A8A.toInt() else 0xFF8A93A3.toInt())
     }
 
     private fun dp(value: Int): Int = Math.round(value * resources.displayMetrics.density)

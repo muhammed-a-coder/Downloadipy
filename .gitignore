@@ -6,3 +6,6 @@ ffmpeg-zip/
 ffmpeg.zip
 __pycache__/
 *.pyc
+
+# Android build scratch
+android/.gradle/
