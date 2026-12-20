@@ -11,14 +11,30 @@ android {
         applicationId = "com.muhammed.downloadipy"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.4.0"
+        versionCode = 5
+        versionName = "1.4.1"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
+    // A fixed debug key, committed on purpose. Every CI run used to generate its
+    // own debug keystore, so every build had a different signature and Android
+    // refused to install a new APK over the old one. This key is for a
+    // sideloaded personal build; it is not a Play Store signing key.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = rootProject.file("keystore/downloadipy.jks")
+            storePassword = "downloadipy"
+            keyAlias = "downloadipy"
+            keyPassword = "downloadipy"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }

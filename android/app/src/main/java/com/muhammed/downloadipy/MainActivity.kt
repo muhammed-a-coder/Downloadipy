@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private var polling = false
     private var updateShown = false
+    private var loading = false
     private var screen = START
 
     private class Row(
@@ -204,13 +205,16 @@ class MainActivity : AppCompatActivity() {
                 return@execute
             }
             SpotifyAuth.rememberName(this, SpotifyApi.me(token))
-            val playlists = SpotifyApi.playlists(token)
+            val reply = SpotifyApi.playlists(token)
             runOnUiThread {
-                renderPlaylists(playlists)
-                if (playlists.isEmpty()) {
-                    showStatus("No playlists came back. Public playlists you follow may need the link instead.", true)
+                renderPlaylists(reply.items)
+                val failure = reply.failure
+                if (failure != null) {
+                    showStatus(failure, true)
+                } else if (reply.items.isEmpty()) {
+                    showStatus("Spotify answered, but this account has no playlists it will share with the app.", true)
                 } else {
-                    showStatus("${playlists.size} playlists", false)
+                    showStatus("${reply.items.size} playlists", false)
                 }
             }
         }
@@ -275,21 +279,26 @@ class MainActivity : AppCompatActivity() {
         showStatus("Loading ${playlist.name}…", false)
         worker.execute {
             val token = SpotifyAuth.token(this)
-            val tracks = if (token != null) {
+            val reply = if (token != null) {
                 SpotifyApi.tracks(token, playlist.id)
             } else {
-                emptyList()
+                SpotifyApi.Result(emptyList(), "Spotify needs you to sign in again.")
             }
             runOnUiThread {
-                if (tracks.isEmpty()) {
+                val failure = reply.failure
+                if (failure != null) {
+                    showStatus(failure, true)
+                    return@runOnUiThread
+                }
+                if (reply.items.isEmpty()) {
                     showStatus("Spotify returned no tracks for that playlist.", true)
                     return@runOnUiThread
                 }
-                Session.tracks = tracks
+                Session.tracks = reply.items
                 selected.clear()
                 taglineView.text = playlist.name
-                render(tracks)
-                showStatus("${tracks.size} tracks", false)
+                render(reply.items)
+                showStatus("${reply.items.size} tracks", false)
                 showScreen(TRACKS)
             }
         }
@@ -298,42 +307,92 @@ class MainActivity : AppCompatActivity() {
     // --- pasted link -------------------------------------------------------
 
     private fun load() {
-        val url = urlField.text.toString().trim()
-        if (url.isEmpty()) {
-            showStatus("Paste a playlist link first.", true)
+        val raw = urlField.text.toString().trim()
+        if (raw.isEmpty()) {
+            showStatus("Paste a playlist link or a playlist id first.", true)
             return
         }
+        val id = SpotifyApi.playlistId(raw)
+        if (id == null) {
+            showStatus(
+                "That is not a playlist link or id. Paste https://open.spotify.com/playlist/... , " +
+                    "spotify:playlist:... or the 22-character id on its own.",
+                true
+            )
+            return
+        }
+        val target = SpotifyApi.playlistUrl(id)
+        startLoading()
+        worker.execute {
+            try {
+                val token = SpotifyAuth.token(this)
+                var failure: String? = null
+                val viaApi = if (token != null) {
+                    val reply = SpotifyApi.tracks(token, id)
+                    failure = reply.failure
+                    reply.items
+                } else {
+                    emptyList()
+                }
+                val tracks = if (viaApi.isNotEmpty()) {
+                    viaApi
+                } else if (failure == null) {
+                    // Not signed in, or the API gave nothing usable: read the public page.
+                    Spotify.playlist(target)
+                } else {
+                    emptyList()
+                }
+                runOnUiThread {
+                    if (tracks.isEmpty()) {
+                        showStatus(failure ?: "Spotify returned no tracks for that playlist.", true)
+                    } else {
+                        Session.tracks = tracks
+                        selected.clear()
+                        taglineView.text = "Pasted playlist"
+                        render(tracks)
+                        showStatus("${tracks.size} tracks loaded", false)
+                        showScreen(TRACKS)
+                    }
+                    stopLoading()
+                }
+            } catch (error: Throwable) {
+                // Anything at all, so the button can never stay on "Loading...".
+                runOnUiThread {
+                    val message = (error.message ?: error.javaClass.simpleName).trim()
+                    showStatus(
+                        if (message.isEmpty()) "Could not read that playlist." else message,
+                        true
+                    )
+                    stopLoading()
+                }
+            }
+        }
+    }
+
+    private val loadWatchdog = Runnable {
+        if (loading) {
+            stopLoading()
+            showStatus(
+                "Spotify did not answer in time, so loading was stopped. Check the connection and try again.",
+                true
+            )
+        }
+    }
+
+    private fun startLoading() {
+        loading = true
         loadButton.isEnabled = false
         loadButton.alpha = 0.6f
         loadButton.text = "Loading…"
         showStatus("Fetching the playlist…", false)
+        handler.removeCallbacks(loadWatchdog)
+        handler.postDelayed(loadWatchdog, 45_000)
+    }
 
-        worker.execute {
-            try {
-                val id = SpotifyApi.playlistId(url)
-                val token = SpotifyAuth.token(this)
-                val tracks = if (token != null && id != null) {
-                    SpotifyApi.tracks(token, id)
-                } else {
-                    emptyList()
-                }
-                val result = tracks.ifEmpty { Spotify.playlist(url) }
-                runOnUiThread {
-                    Session.tracks = result
-                    selected.clear()
-                    taglineView.text = "Pasted playlist"
-                    render(result)
-                    showStatus("${result.size} tracks loaded", false)
-                    showScreen(TRACKS)
-                    resetLoadButton()
-                }
-            } catch (error: Exception) {
-                runOnUiThread {
-                    showStatus(error.message ?: "Could not read that playlist.", true)
-                    resetLoadButton()
-                }
-            }
-        }
+    private fun stopLoading() {
+        loading = false
+        handler.removeCallbacks(loadWatchdog)
+        resetLoadButton()
     }
 
     private fun resetLoadButton() {
