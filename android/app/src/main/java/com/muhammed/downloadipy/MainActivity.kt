@@ -1,10 +1,7 @@
 package com.muhammed.downloadipy
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -12,9 +9,9 @@ import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -22,30 +19,19 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private companion object {
-        const val START = 0
-        const val PLAYLISTS = 1
-        const val TRACKS = 2
-    }
-
     private lateinit var backView: TextView
     private lateinit var taglineView: TextView
-    private lateinit var signOutView: TextView
     private lateinit var startPanel: LinearLayout
-    private lateinit var playlistScroll: View
-    private lateinit var columnOne: LinearLayout
-    private lateinit var columnTwo: LinearLayout
     private lateinit var trackHeader: View
     private lateinit var trackScroll: View
     private lateinit var bottomBar: View
     private lateinit var urlField: EditText
-    private lateinit var loadButton: android.widget.Button
-    private lateinit var signInButton: android.widget.Button
+    private lateinit var loadButton: Button
     private lateinit var statusView: TextView
     private lateinit var countView: TextView
     private lateinit var selectAllView: TextView
     private lateinit var listView: LinearLayout
-    private lateinit var downloadButton: android.widget.Button
+    private lateinit var downloadButton: Button
     private lateinit var progressView: TextView
 
     private val selected = LinkedHashSet<Int>()
@@ -55,7 +41,7 @@ class MainActivity : AppCompatActivity() {
     private var polling = false
     private var updateShown = false
     private var loading = false
-    private var screen = START
+    private var onTracks = false
 
     private class Row(
         val root: LinearLayout,
@@ -72,17 +58,12 @@ class MainActivity : AppCompatActivity() {
 
         backView = findViewById(R.id.back)
         taglineView = findViewById(R.id.tagline)
-        signOutView = findViewById(R.id.signOut)
         startPanel = findViewById(R.id.startPanel)
-        playlistScroll = findViewById(R.id.playlistScroll)
-        columnOne = findViewById(R.id.columnOne)
-        columnTwo = findViewById(R.id.columnTwo)
         trackHeader = findViewById(R.id.trackHeader)
         trackScroll = findViewById(R.id.trackScroll)
         bottomBar = findViewById(R.id.bottomBar)
         urlField = findViewById(R.id.url)
         loadButton = findViewById(R.id.load)
-        signInButton = findViewById(R.id.signIn)
         statusView = findViewById(R.id.status)
         countView = findViewById(R.id.count)
         selectAllView = findViewById(R.id.selectAll)
@@ -92,11 +73,9 @@ class MainActivity : AppCompatActivity() {
 
         urlField.inputType = InputType.TYPE_TEXT_VARIATION_URI
         loadButton.setOnClickListener { load() }
-        signInButton.setOnClickListener { SpotifyAuth.signIn(this) }
-        signOutView.setOnClickListener { signOut() }
         selectAllView.setOnClickListener { toggleAll() }
         downloadButton.setOnClickListener { startDownload() }
-        backView.setOnClickListener { goBack() }
+        backView.setOnClickListener { showTracks(false) }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -105,206 +84,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateCount()
-        val redirected = handleAuth(intent)
-        if (!redirected) {
-            if (SpotifyAuth.isSignedIn(this)) {
-                showScreen(PLAYLISTS)
-                loadPlaylists()
-            } else {
-                showScreen(START)
-            }
-        }
+        showTracks(false)
         Updater.run(this)
         watchUpdate()
     }
 
-    override fun onNewIntent(intent: Intent?) {
-        super.onNewIntent(intent)
-        if (intent != null) {
-            setIntent(intent)
-            handleAuth(intent)
-        }
+    override fun onResume() {
+        super.onResume()
+        startPolling()
     }
 
-    /** True when this launch came back from Spotify. */
-    private fun handleAuth(intent: Intent?): Boolean {
-        val data = intent?.data ?: return false
-        if (data.scheme != "com.muhammed.downloadipy" || data.host != "callback") return false
-        showStatus("Finishing sign-in…", false)
-        worker.execute {
-            val error = SpotifyAuth.handleRedirect(this, data)
-            runOnUiThread {
-                if (error != null) {
-                    showStatus(error, true)
-                    showScreen(START)
-                } else {
-                    showStatus("Signed in to Spotify", false)
-                    showScreen(PLAYLISTS)
-                    loadPlaylists()
-                }
-            }
-        }
-        return true
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        worker.shutdownNow()
     }
 
-    private fun signOut() {
-        SpotifyAuth.signOut(this)
-        Session.tracks = emptyList()
-        selected.clear()
-        rows.clear()
-        listView.removeAllViews()
-        columnOne.removeAllViews()
-        columnTwo.removeAllViews()
-        taglineView.text = getString(R.string.tagline)
-        showStatus("Signed out", false)
-        showScreen(START)
-    }
-
-    private fun goBack() {
-        if (screen == TRACKS) {
-            if (SpotifyAuth.isSignedIn(this)) {
-                showScreen(PLAYLISTS)
-            } else {
-                showScreen(START)
-            }
-        } else {
-            showScreen(START)
-        }
-    }
-
-    private fun showScreen(target: Int) {
-        screen = target
-        startPanel.visibility = if (target == START) View.VISIBLE else View.GONE
-        playlistScroll.visibility = if (target == PLAYLISTS) View.VISIBLE else View.GONE
-        trackScroll.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
-        trackHeader.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
-        bottomBar.visibility = if (target == TRACKS) View.VISIBLE else View.GONE
-        backView.visibility = if (target == START) View.GONE else View.VISIBLE
-        signOutView.visibility =
-            if (target == PLAYLISTS && SpotifyAuth.isSignedIn(this)) View.VISIBLE else View.GONE
-        if (target == START) taglineView.text = getString(R.string.tagline)
-        if (target == PLAYLISTS) {
-            val name = SpotifyAuth.accountName(this)
-            taglineView.text = if (name.isNullOrEmpty()) "Your playlists" else "Your playlists · $name"
-        }
+    private fun showTracks(tracks: Boolean) {
+        onTracks = tracks
+        startPanel.visibility = if (tracks) View.GONE else View.VISIBLE
+        trackScroll.visibility = if (tracks) View.VISIBLE else View.GONE
+        trackHeader.visibility = if (tracks) View.VISIBLE else View.GONE
+        bottomBar.visibility = if (tracks) View.VISIBLE else View.GONE
+        backView.visibility = if (tracks) View.VISIBLE else View.GONE
+        if (!tracks) taglineView.text = getString(R.string.tagline)
         updateCount()
     }
-
-    // --- Spotify playlists -------------------------------------------------
-
-    private fun loadPlaylists() {
-        showStatus("Loading your playlists…", false)
-        worker.execute {
-            val token = SpotifyAuth.token(this)
-            if (token == null) {
-                runOnUiThread {
-                    SpotifyAuth.signOut(this)
-                    showStatus("Spotify needs you to sign in again.", true)
-                    showScreen(START)
-                }
-                return@execute
-            }
-            SpotifyAuth.rememberName(this, SpotifyApi.me(token))
-            val reply = SpotifyApi.playlists(token)
-            runOnUiThread {
-                renderPlaylists(reply.items)
-                val failure = reply.failure
-                if (failure != null) {
-                    showStatus(failure, true)
-                } else if (reply.items.isEmpty()) {
-                    showStatus("Spotify answered, but this account has no playlists it will share with the app.", true)
-                } else {
-                    showStatus("${reply.items.size} playlists", false)
-                }
-            }
-        }
-    }
-
-    private fun renderPlaylists(playlists: List<SpotifyApi.Playlist>) {
-        columnOne.removeAllViews()
-        columnTwo.removeAllViews()
-        for ((index, playlist) in playlists.withIndex()) {
-            val card = playlistCard(playlist)
-            val column = if (index % 2 == 0) columnOne else columnTwo
-            val params = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            params.bottomMargin = dp(12)
-            column.addView(card, params)
-        }
-    }
-
-    private fun playlistCard(playlist: SpotifyApi.Playlist): View {
-        val card = LinearLayout(this)
-        card.orientation = LinearLayout.VERTICAL
-        card.background = getDrawable(R.drawable.bg_row)
-        card.setPadding(dp(8), dp(8), dp(8), dp(10))
-        card.isClickable = true
-
-        val cover = ImageView(this)
-        cover.scaleType = ImageView.ScaleType.CENTER_CROP
-        val rounded = GradientDrawable()
-        rounded.cornerRadius = dp(14).toFloat()
-        rounded.setColor(0x1AFFFFFF)
-        cover.background = rounded
-        cover.clipToOutline = true
-        card.addView(cover, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(132)))
-        Images.load(playlist.cover, cover)
-
-        val name = TextView(this)
-        name.text = playlist.name
-        name.textSize = 13f
-        name.maxLines = 2
-        name.ellipsize = android.text.TextUtils.TruncateAt.END
-        name.setTextColor(0xFFF1F4F9.toInt())
-        val nameParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        nameParams.topMargin = dp(8)
-        card.addView(name, nameParams)
-
-        val sub = TextView(this)
-        sub.text = if (playlist.count > 0) "${playlist.count} tracks" else playlist.owner
-        sub.textSize = 11f
-        sub.setTextColor(0xFF8A93A3.toInt())
-        card.addView(sub)
-
-        card.setOnClickListener { openPlaylist(playlist) }
-        return card
-    }
-
-    private fun openPlaylist(playlist: SpotifyApi.Playlist) {
-        showStatus("Loading ${playlist.name}…", false)
-        worker.execute {
-            val token = SpotifyAuth.token(this)
-            val reply = if (token != null) {
-                SpotifyApi.tracks(token, playlist.id)
-            } else {
-                SpotifyApi.Result(emptyList(), "Spotify needs you to sign in again.")
-            }
-            runOnUiThread {
-                val failure = reply.failure
-                if (failure != null) {
-                    showStatus(failure, true)
-                    return@runOnUiThread
-                }
-                if (reply.items.isEmpty()) {
-                    showStatus("Spotify returned no tracks for that playlist.", true)
-                    return@runOnUiThread
-                }
-                Session.tracks = reply.items
-                selected.clear()
-                taglineView.text = playlist.name
-                render(reply.items)
-                showStatus("${reply.items.size} tracks", false)
-                showScreen(TRACKS)
-            }
-        }
-    }
-
-    // --- pasted link -------------------------------------------------------
 
     private fun load() {
         val raw = urlField.text.toString().trim()
@@ -312,47 +117,26 @@ class MainActivity : AppCompatActivity() {
             showStatus("Paste a playlist link or a playlist id first.", true)
             return
         }
-        val id = SpotifyApi.playlistId(raw)
+        val id = PlaylistLink.playlistId(raw)
         if (id == null) {
             showStatus(
                 "That is not a playlist link or id. Paste https://open.spotify.com/playlist/... , " +
-                    "spotify:playlist:... or the 22-character id on its own.",
+                    "spotify:playlist:... or the id on its own.",
                 true
             )
             return
         }
-        val target = SpotifyApi.playlistUrl(id)
         startLoading()
         worker.execute {
             try {
-                val token = SpotifyAuth.token(this)
-                var failure: String? = null
-                val viaApi = if (token != null) {
-                    val reply = SpotifyApi.tracks(token, id)
-                    failure = reply.failure
-                    reply.items
-                } else {
-                    emptyList()
-                }
-                val tracks = if (viaApi.isNotEmpty()) {
-                    viaApi
-                } else if (failure == null) {
-                    // Not signed in, or the API gave nothing usable: read the public page.
-                    Spotify.playlist(target)
-                } else {
-                    emptyList()
-                }
+                val tracks = Spotify.playlist(id)
                 runOnUiThread {
-                    if (tracks.isEmpty()) {
-                        showStatus(failure ?: "Spotify returned no tracks for that playlist.", true)
-                    } else {
-                        Session.tracks = tracks
-                        selected.clear()
-                        taglineView.text = "Pasted playlist"
-                        render(tracks)
-                        showStatus("${tracks.size} tracks loaded", false)
-                        showScreen(TRACKS)
-                    }
+                    Session.tracks = tracks
+                    selected.clear()
+                    taglineView.text = "Playlist $id"
+                    render(tracks)
+                    showStatus(tracks.size.toString() + " tracks loaded", false)
+                    showTracks(true)
                     stopLoading()
                 }
             } catch (error: Throwable) {
@@ -392,16 +176,10 @@ class MainActivity : AppCompatActivity() {
     private fun stopLoading() {
         loading = false
         handler.removeCallbacks(loadWatchdog)
-        resetLoadButton()
-    }
-
-    private fun resetLoadButton() {
         loadButton.isEnabled = true
         loadButton.alpha = 1f
         loadButton.text = getString(R.string.load)
     }
-
-    // --- track list --------------------------------------------------------
 
     private fun render(tracks: List<Track>) {
         listView.removeAllViews()

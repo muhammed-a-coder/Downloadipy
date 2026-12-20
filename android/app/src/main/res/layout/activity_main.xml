@@ -64,21 +64,6 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/signOut"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_soft"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingStart="14dp"
-                android:paddingEnd="14dp"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp"
-                android:text="@string/sign_out"
-                android:textColor="#C9D1DC"
-                android:textSize="12sp"
-                android:visibility="gone" />
         </LinearLayout>
 
         <TextView
@@ -145,69 +130,9 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:layout_marginBottom="10dp"
-                android:gravity="center"
-                android:text="@string/or_sign_in"
-                android:textColor="#6B7688"
-                android:textSize="12sp" />
 
-            <Button
-                android:id="@+id/signIn"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_glass"
-                android:minHeight="0dp"
-                android:paddingTop="15dp"
-                android:paddingBottom="15dp"
-                android:stateListAnimator="@null"
-                android:text="@string/sign_in"
-                android:textAllCaps="false"
-                android:textColor="#1ED760"
-                android:textSize="15sp"
-                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Playlists: two columns of cards -->
-
-        <ScrollView
-            android:id="@+id/playlistScroll"
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1"
-            android:layout_marginTop="12dp"
-            android:clipToPadding="false"
-            android:scrollbars="none"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:baselineAligned="false"
-                android:orientation="horizontal">
-
-                <LinearLayout
-                    android:id="@+id/columnOne"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical" />
-
-                <Space
-                    android:layout_width="12dp"
-                    android:layout_height="1dp" />
-
-                <LinearLayout
-                    android:id="@+id/columnTwo"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:orientation="vertical" />
-            </LinearLayout>
-        </ScrollView>
 
         <!-- Tracks -->
 

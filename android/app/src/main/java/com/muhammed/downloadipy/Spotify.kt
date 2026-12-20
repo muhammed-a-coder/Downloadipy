@@ -44,38 +44,60 @@ object Spotify {
         }
     }
 
-    fun extractPlaylistId(url: String): String? =
-        Regex("(?:playlist|playlists)/([A-Za-z0-9_-]{10,})").find(url)?.groupValues?.get(1)
+    /** Raised with a sentence the screen can show as it is. */
+    class PlaylistError(message: String) : Exception(message)
 
-    fun playlist(url: String): List<Track> {
-        val id = extractPlaylistId(url)
-            ?: throw IllegalArgumentException(
-                "That does not look like a Spotify playlist link. Paste one that starts with " +
-                    "https://open.spotify.com/playlist/"
+    private class Page(val tracks: List<Track>, val unavailable: String?, val readable: Boolean)
+
+    /**
+     * Tracks of a public playlist, read from Spotify's public embed page: the
+     * same page a browser with no Spotify account can open. No token, no Web
+     * API, so nothing here needs an account or Premium.
+     */
+    fun playlist(id: String): List<Track> {
+        val url = "https://open.spotify.com/embed/playlist/" + id
+        val html = try {
+            http(url)
+        } catch (error: Exception) {
+            throw PlaylistError(
+                "Could not reach Spotify (" + (error.message ?: "network error") +
+                    "). Check the connection and try again."
             )
-        var tracks = parse("https://open.spotify.com/embed/playlist/" + id)
-        if (tracks.isEmpty()) {
-            tracks = parse("https://open.spotify.com/playlist/" + id)
         }
-        if (tracks.isEmpty()) {
-            throw IllegalStateException(
-                "No tracks found. The playlist may be private, or Spotify changed the page. " +
-                    "Only public playlists work."
+        val page = parse(html)
+        if (page.tracks.isNotEmpty()) return page.tracks
+        if (!page.readable) {
+            throw PlaylistError(
+                "Spotify's page came back in a form the app cannot read. Try again in a moment."
             )
         }
-        return tracks
+        if (page.unavailable != null) {
+            throw PlaylistError(
+                "Spotify says this playlist is not available: \"" + page.unavailable + "\". " +
+                    "It may be private, deleted, or the id may be wrong. Only public playlists can be read."
+            )
+        }
+        throw PlaylistError("That playlist has no tracks the app can read.")
     }
 
-    private fun parse(url: String): List<Track> {
-        val html = http(url)
-        val match = NEXT_DATA.find(html) ?: return emptyList()
-        val root = org.json.JSONObject(match.groupValues[1])
-        val entity = root.optJSONObject("props")
-            ?.optJSONObject("pageProps")
-            ?.optJSONObject("state")
+    private fun parse(html: String): Page {
+        val match = NEXT_DATA.find(html) ?: return Page(emptyList(), null, false)
+        val root = try {
+            org.json.JSONObject(match.groupValues[1])
+        } catch (error: Exception) {
+            return Page(emptyList(), null, false)
+        }
+        val pageProps = root.optJSONObject("props")?.optJSONObject("pageProps")
+        val entity = pageProps?.optJSONObject("state")
             ?.optJSONObject("data")
-            ?.optJSONObject("entity") ?: return emptyList()
-        val list = entity.optJSONArray("trackList") ?: return emptyList()
+            ?.optJSONObject("entity")
+        if (entity == null) {
+            val title = pageProps?.optString("title").orEmpty()
+            val status = pageProps?.optInt("status", 0) ?: 0
+            val note = title.ifEmpty { if (status > 0) "error " + status else "" }
+            return Page(emptyList(), note.ifEmpty { null }, true)
+        }
+        val list = entity.optJSONArray("trackList") ?: return Page(emptyList(), null, true)
 
         val out = ArrayList<Track>()
         val seen = HashSet<String>()
@@ -97,7 +119,7 @@ object Spotify {
                 )
             )
         }
-        return out
+        return Page(out, null, true)
     }
 
     /** Title, artists, length and cover art for one track, or null. */

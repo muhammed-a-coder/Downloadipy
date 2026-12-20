@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Downloadipy</string>
-    <string name="tagline">Paste a public playlist link to start</string>
+    <string name="tagline">Paste a public Spotify playlist link or id</string>
     <string name="link_hint">https://open.spotify.com/playlist/…</string>
     <string name="load">Load</string>
     <string name="select_all">Select all</string>
     <string name="select_none">Clear</string>
     <string name="download">Download</string>
-    <string name="or_sign_in">or sign in to your Spotify account</string>
-    <string name="sign_in">Sign in with Spotify</string>
-    <string name="sign_out">Sign out</string>
 </resources>
