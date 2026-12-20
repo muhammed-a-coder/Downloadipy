@@ -25,31 +25,12 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # The ubuntu runner already has the Android SDK, with ANDROID_HOME set
-      # and the licenses accepted, so the build uses that SDK instead of
-      # installing a second one. The android-actions/setup-android step used to
-      # be here and failed on this runner: "Failed to find package 'tools'"
-      # while accepting licenses, exit code 1, before the build even started.
-      - name: Install the SDK packages the build needs
-        run: |
-          set -euo pipefail
-          if [ -z "${ANDROID_HOME:-}" ]; then
-            echo "ANDROID_HOME is not set on this runner" >&2
-            exit 1
-          fi
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          # sdkmanager is not on PATH on this image; it lives under the SDK.
-          sdkmanager="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)"
-          if [ -z "$sdkmanager" ]; then
-            echo "no sdkmanager under $ANDROID_HOME" >&2
-            exit 1
-          fi
-          echo "using $sdkmanager"
-          "$sdkmanager" --version
-          yes | "$sdkmanager" --licenses > /dev/null || true
-          "$sdkmanager" "platforms;android-34" "build-tools;34.0.0"
+      - uses: android-actions/setup-android@v3
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Install the SDK packages the build needs
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: "8.7"
 
@@ -65,6 +46,11 @@ jobs:
           test -f "$apk"
           ls -l "$apk"
           sha256sum "$apk"
+
+      # A build that loses res/raw/ytdlp still compiles and still signs, so the
+      # contents are checked here rather than trusting a green run.
+      - name: Check the APK really contains the Python it runs
+        run: python3 check_apk.py app/build/outputs/apk/debug/app-debug.apk
 
       - uses: actions/upload-artifact@v4
         with:

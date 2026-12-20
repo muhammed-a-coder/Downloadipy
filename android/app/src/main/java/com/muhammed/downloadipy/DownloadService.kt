@@ -50,6 +50,7 @@ class DownloadService : Service() {
             // reported per track when the first download fails
         }
         createChannel()
+        Updater.run(this)
     }
 
     private fun createChannel() {

@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private var polling = false
+    private var updateShown = false
 
     private class Row(
         val root: LinearLayout,
@@ -66,6 +67,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateCount()
+        Updater.run(this)
+        watchUpdate()
     }
 
     override fun onResume() {
@@ -268,6 +271,29 @@ class MainActivity : AppCompatActivity() {
             progressView.text = "Finished: $saved saved, $nomatch no match, $failed failed"
             downloadButton.isEnabled = selected.isNotEmpty()
         }
+
+        showUpdateFailure()
+    }
+
+    /** yt-dlp could not be refreshed, so say so instead of leaving an old one in place. */
+    private fun showUpdateFailure() {
+        val text = Updater.message ?: return
+        if (updateShown) return
+        updateShown = true
+        showStatus(text, true)
+    }
+
+    /** The update runs in the background; look at it for a few seconds after launch. */
+    private fun watchUpdate() {
+        handler.postDelayed(object : Runnable {
+            private var tries = 0
+
+            override fun run() {
+                tries++
+                showUpdateFailure()
+                if (!Updater.finished && tries < 15) handler.postDelayed(this, 1500)
+            }
+        }, 1500)
     }
 
     private fun done(saved: Int, nomatch: Int, failed: Int) = (saved + nomatch + failed) > 0
